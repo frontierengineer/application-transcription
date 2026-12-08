@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Result, Store, StoreChange, Subscription } from '../../application';
 import type { Remote } from '../src/files.ts';
 import type { Machine } from '../src/machine.ts';
+import type { Model } from '../src/models.ts';
 import type { Recognizer, RecognizerStream, Sherpa, SpeechSegment, Vad, Waveform } from '../src/runtime.ts';
 
 export const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
@@ -60,6 +62,8 @@ export class FakeVad implements Vad {
 
 export interface FakeSherpa extends Sherpa {
   decoded: number[];
+  // How long each decode takes, in ms.
+  decodeMs: number;
   vadConfigs: object[];
   recognizerConfigs: object[];
   heardAs: (samples: number) => string;
@@ -68,6 +72,7 @@ export interface FakeSherpa extends Sherpa {
 export function fakeSherpa(): FakeSherpa {
   const sherpa: FakeSherpa = {
     decoded: [],
+    decodeMs: 5,
     vadConfigs: [],
     recognizerConfigs: [],
     heardAs: (samples) => `heard ${Math.round(samples / 16)} ms`,
@@ -81,7 +86,7 @@ export function fakeSherpa(): FakeSherpa {
             return stream;
           },
           async decodeAsync(stream) {
-            await new Promise((resolve) => { setTimeout(resolve, 5); });
+            await new Promise((resolve) => { setTimeout(resolve, sherpa.decodeMs); });
             sherpa.decoded.push(held.get(stream)?.samples.length ?? 0);
           },
           getResult(stream) { return { text: ` ${sherpa.heardAs(held.get(stream)?.samples.length ?? 0)} ` }; },
@@ -98,9 +103,69 @@ export function fakeSherpa(): FakeSherpa {
   return sherpa;
 }
 
+// Stands in for the application's store: JSON only, every write kept in
+// `writes` with its moment, every watcher told of each change.
+export class FakeStore {
+  readonly values = new Map<string, unknown>();
+  readonly writes: { key: string; value: unknown; at: number }[] = [];
+  private readonly watchers = new Set<{ prefix: string; handler: (change: StoreChange) => void }>();
+  // A test sets it to make every read answer this Failure.
+  failReads: string | null = null;
+
+  async getJson<T>(key: string): Promise<Result<T | null>> {
+    if (this.failReads !== null) return { ok: false, message: this.failReads, retriable: true };
+    return { ok: true, value: this.values.has(key) ? (structuredClone(this.values.get(key)) as T) : null };
+  }
+
+  async putJson(options: { key: string; value: unknown }): Promise<Result> {
+    const value = structuredClone(options.value);
+    this.values.set(options.key, value);
+    this.writes.push({ key: options.key, value, at: Date.now() });
+    this.tell({ key: options.key, kind: 'written' });
+    return { ok: true, value: undefined };
+  }
+
+  async delete(key: string): Promise<Result> {
+    this.values.delete(key);
+    this.tell({ key, kind: 'deleted' });
+    return { ok: true, value: undefined };
+  }
+
+  async list(prefix: string): Promise<Result<string[]>> {
+    return { ok: true, value: [...this.values.keys()].filter((key) => key.startsWith(prefix)).sort() };
+  }
+
+  watch(prefix: string, handler: (change: StoreChange) => void): Subscription {
+    const watcher = { prefix, handler };
+    this.watchers.add(watcher);
+    return { unsubscribe: () => { this.watchers.delete(watcher); } };
+  }
+
+  get watching(): number {
+    return this.watchers.size;
+  }
+
+  private tell(change: StoreChange): void {
+    for (const { prefix, handler } of [...this.watchers]) if (change.key.startsWith(prefix)) handler(change);
+  }
+}
+
+export const storeOf = (store: FakeStore): Store => store as unknown as Store;
+
+// A model whose files say what they are, run as Whisper is.
+export function fakeModel(id: string, title = id): { model: Model; served: { remote: Remote; bytes: Uint8Array }[] } {
+  const names = [`${id}-encoder.onnx`, `${id}-decoder.onnx`, `${id}-tokens.txt`];
+  const served = names.map((name) => remoteOf(name, `the contents of ${id}'s ${name}`));
+  const [encoder, decoder, tokens] = names as [string, string, string];
+  return { model: { id, title, about: `${title} for tests.`, license: 'MIT', files: served.map(({ remote }) => remote), recipe: { kind: 'whisper', encoder, decoder, tokens } }, served };
+}
+
+export const FAKE_SILERO = remoteOf('silero_vad.onnx', 'the contents of silero_vad.onnx');
+
 export interface Harness {
   base: string;
   machine: Machine;
+  store: FakeStore;
   sherpa: FakeSherpa;
   served: Map<string, Uint8Array>;
   fetched: { url: string; range: string | null }[];
@@ -143,10 +208,11 @@ export function harness(options: { installed?: boolean } = {}): Harness {
     },
     load: () => sherpa,
   };
-  return { base, machine, sherpa, served, fetched, directories };
+  served.set(FAKE_SILERO.remote.url, FAKE_SILERO.bytes);
+  return { base, machine, store: new FakeStore(), sherpa, served, fetched, directories };
 }
 
-export const contextOf = (h: Harness) => ({ directories: h.directories }) as never;
+export const contextOf = (h: Harness) => ({ directories: h.directories, store: h.store, currentWorker: { id: 'worker-1', title: () => 'Laptop', isConnected: () => true } }) as never;
 
 export async function eventually<T>(what: string, check: () => T | null | undefined | false, ms = 3000): Promise<T> {
   const deadline = Date.now() + ms;

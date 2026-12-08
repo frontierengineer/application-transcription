@@ -1,46 +1,72 @@
-// Tries Whisper for real on this machine, as a worker would run it:
+// Tries a model for real on this machine, as a worker would run it:
 // sherpa-onnx installed with npm, the model downloaded and checked, and each
 // WAV file given (16-bit PCM, one channel, at any rate) fed to it as a
 // surface's microphone would, at 16 kHz, a tenth of a second at a time,
-// with a second of silence before and two after. It prints what Whisper
-// heard of each, and fails when it heard nothing, or not every word after
-// --expect.
+// with a second of silence before and two after. It prints what the model
+// heard of each, with how long each decode took, and fails when it heard
+// nothing, or not every word after --expect.
 //
-//   node scripts/try.ts <directory> <file.wav> [...] [--expect "words heard"]
+//   node scripts/try.ts <directory> <file.wav> [...] [--model <id>] [--expect "words heard"]
 //
-// The directory keeps the runtime and the model, about 1 GB, so a second
-// run downloads nothing.
+// The model is Whisper base.en unless --model names another of src/models.ts.
+// The directory keeps the runtime and the model, so a second run downloads
+// nothing; another model in it is removed once the one tried is ready.
 
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SpeechTranscriberEvent, SpeechTranscriberStream } from '../../application';
+import type { ActivityRecord } from '../src/activity.ts';
 import { realMachine } from '../src/machine.ts';
-import { whisper } from '../src/transcriber.ts';
+import { MODELS } from '../src/models.ts';
+import { DEFAULTS, SETTINGS_KEY } from '../src/settings.ts';
+import { transcriber } from '../src/transcriber.ts';
 
 const args = process.argv.slice(2);
-const expectAt = args.indexOf('--expect');
-const expected = expectAt === -1 ? [] : (args[expectAt + 1] ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-const [directory, ...files] = expectAt === -1 ? args : args.slice(0, expectAt);
-if (!directory || files.length === 0) {
-  console.error('usage: node scripts/try.ts <directory> <file.wav> [...] [--expect "words heard"]');
+const option = (name: string): string | null => {
+  const at = args.indexOf(name);
+  if (at === -1) return null;
+  const [, value] = args.splice(at, 2);
+  return value ?? '';
+};
+const expected = (option('--expect') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+const model = option('--model') ?? DEFAULTS.model;
+const [directory, ...files] = args;
+if (!directory || files.length === 0 || !MODELS.some(({ id }) => id === model)) {
+  console.error('usage: node scripts/try.ts <directory> <file.wav> [...] [--model <id>] [--expect "words heard"]');
+  console.error(`models: ${MODELS.map(({ id }) => id).join(', ')}`);
   process.exit(2);
 }
-for (const each of ['private', 'scratch', 'whisper']) mkdirSync(join(directory, each), { recursive: true });
+for (const each of ['private', 'scratch', 'placed']) mkdirSync(join(directory, each), { recursive: true });
 
 const say = (line: string): void => { console.log(`${new Date().toISOString().slice(11, 19)} ${line}`); };
-const transcriber = whisper({ directories: { private: join(directory, 'private'), scratch: join(directory, 'scratch'), placed: join(directory, 'whisper') } } as never, realMachine);
+// The store the worker would have: the settings naming the model, and the
+// activity it writes, kept here to print.
+const kept = new Map<string, unknown>([[SETTINGS_KEY, { model }]]);
+const store = {
+  getJson: async (key: string) => ({ ok: true, value: kept.get(key) ?? null }),
+  putJson: async ({ key, value }: { key: string; value: unknown }) => {
+    kept.set(key, value);
+    return { ok: true, value: undefined };
+  },
+  watch: () => ({ unsubscribe: () => undefined }),
+};
+const context = { directories: { private: join(directory, 'private'), scratch: join(directory, 'scratch'), placed: join(directory, 'placed') }, store, currentWorker: { id: 'try', title: () => 'This machine', isConnected: () => true } };
+const engine = transcriber(context as never, realMachine);
+const title = MODELS.find(({ id }) => id === model)?.title ?? model;
 
 let last = '';
 for (;;) {
-  const probed = (await transcriber.probe()) as { ready?: boolean; reason?: string };
+  const probed = (await engine.probe()) as { ready?: boolean; reason?: string };
   if (probed.ready === true) break;
   const reason = probed.reason ?? JSON.stringify(probed);
-  if (reason.split(':')[0] !== last.split(':')[0]) say(`Whisper: ${reason}`);
+  if (reason.split(':')[0] !== last.split(':')[0]) say(`${title}: ${reason}`);
   if (/did not finish/.test(reason)) throw new Error(reason);
   last = reason;
   await new Promise((resolve) => { setTimeout(resolve, 1000); });
 }
-say('Whisper is ready');
+const activity = (): ActivityRecord['events'] => (kept.get('activity/try') as ActivityRecord | undefined)?.events ?? [];
+await new Promise((resolve) => { setTimeout(resolve, 300); });
+say(`${title} is ready: ${activity().filter((event) => event.kind === 'ready').at(-1)?.detail ?? ''}`);
 
 // The samples of a 16-bit PCM WAV of one channel, and their rate.
 const samplesOf = (file: string): { samples: Int16Array; rate: number } => {
@@ -74,7 +100,7 @@ for (const file of files) {
 
   const events: SpeechTranscriberEvent[] = [];
   const began = Date.now();
-  const live = (await transcriber.open({ language: 'en-US', publish: async (event) => { events.push(event); return { ok: true, value: undefined }; }, fail: (failure) => { throw new Error(failure.message); } })) as SpeechTranscriberStream;
+  const live = (await engine.open({ language: 'en-US', publish: async (event) => { events.push(event); return { ok: true, value: undefined }; }, fail: (failure) => { throw new Error(failure.message); } })) as SpeechTranscriberStream;
   for (let at = 0; at < heard.length; at += 3200) {
     await live.write(heard.slice(at, at + 3200));
     await new Promise((resolve) => { setTimeout(resolve, 100); });
@@ -84,11 +110,14 @@ for (const file of files) {
   const text = finals.map((final) => final.text).join(' ');
   say(`${file}, in ${Date.now() - began} ms of listening: ${events.map((event) => event.kind).join(', ')}`);
   say(`  "${text}"`);
+  await new Promise((resolve) => { setTimeout(resolve, 300); });
+  const stream = activity().filter((event) => event.kind === 'opened').at(-1)?.stream;
+  for (const event of activity().filter((each) => each.stream === stream && ['partial', 'final', 'latency', 'queued'].includes(each.kind))) say(`  ${event.kind}: ${event.detail}`);
   const missing = expected.filter((word) => !words(text).includes(word));
   if (finals.length === 0 || missing.length > 0) {
     failed = true;
     say(`  NOT HEARD: ${missing.join(', ') || 'anything'}`);
   }
 }
-await transcriber.dispose?.();
+await engine.dispose?.();
 process.exit(failed ? 1 : 0);

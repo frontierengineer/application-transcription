@@ -1,24 +1,15 @@
 import { join } from 'node:path';
-import type { SpeechTranscriberContext, SpeechTranscriberEvent, SpeechTranscriberImplementation, SpeechTranscriberOpenInput, SpeechTranscriberStream } from '../../application';
-import { fetchAll, megabytes, present, type Remote } from './files.ts';
+import type { SpeechTranscriberContext, SpeechTranscriberEvent, SpeechTranscriberImplementation, SpeechTranscriberOpenInput, SpeechTranscriberStream, Subscription } from '../../application';
+import { Activity } from './activity.ts';
+import { adopt, fetchAll, fetchFile, megabytes, present, type Remote, removeAllBut } from './files.ts';
 import { type Machine, messageOf } from './machine.ts';
+import { bytesOf, type Model, MODELS, modelOf, SILERO } from './models.ts';
 import { floatOf } from './pcm.ts';
-import { Preparation, Serial } from './preparing.ts';
+import { Preparation, type Prepared, Serial } from './preparing.ts';
 import { type Recognizer, type Sherpa, type SpeechSegment, sherpaOnnx } from './runtime.ts';
+import { DEFAULTS, SETTINGS_KEY, type Settings, settingsOf, threadsFor } from './settings.ts';
 
 const english = (language: string): boolean => /^en(-|$)/i.test(language);
-
-const WHISPER = 'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-distil-large-v3/resolve/589fe9a7ce0ca4f026841dd4ca073f8dbd09d5b8';
-
-// Whisper distil-large-v3, quantized, and Silero's voice activity detector,
-// which tells it when someone speaks: Whisper alone, given silence or noise,
-// makes up words.
-export const WHISPER_FILES: readonly Remote[] = [
-  { name: 'distil-large-v3-encoder.int8.onnx', url: `${WHISPER}/distil-large-v3-encoder.int8.onnx`, bytes: 668147591, sha256: 'b4220a4b837a6d32d2b1e37fbe01123f511655bce92321691385728b49f5ea76' },
-  { name: 'distil-large-v3-decoder.int8.onnx', url: `${WHISPER}/distil-large-v3-decoder.int8.onnx`, bytes: 314871757, sha256: 'c7b673da3cda2a0ef3f97c1c26a47ed9879a387cf15a59aca907ee08eb6a6a5b' },
-  { name: 'distil-large-v3-tokens.txt', url: `${WHISPER}/distil-large-v3-tokens.txt`, bytes: 816730, sha256: 'b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126' },
-  { name: 'silero_vad.onnx', url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx', bytes: 643854, sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6' },
-];
 
 const RATE = 16000;
 const WINDOW = 512;
@@ -26,28 +17,59 @@ const WINDOW = 512;
 // of it, so it began about that long before.
 const MIN_SPEECH_SECONDS = 0.25;
 const LAG = MIN_SPEECH_SECONDS * RATE + WINDOW;
-// A pause this long settles what was said.
-const MIN_SILENCE_SECONDS = 0.5;
 const MAX_SPEECH_SECONDS = 20;
 const KEPT = 30 * RATE;
-const FIRST_PARTIAL_EVERY = RATE;
+// A partial waits for a second of the utterance: of less, a model mostly
+// makes up a word, and the decode holds up the next.
+const FIRST_PARTIAL = RATE;
+// How often the audio arriving is summed up, and in how many steps a
+// download's progress is noted.
+const AUDIO_EVERY_MS = 1000;
+const DOWNLOAD_STEPS = 10;
+const SETTLING = 'Reading the settings of Transcription.';
 
-interface Whisper {
+interface Loaded {
+  model: Model;
   sherpa: Sherpa;
   recognizer: Recognizer;
   vadModel: string;
-  // Whisper decodes one piece of speech at a time, for every live
+  // The model decodes one piece of speech at a time, for every live
   // transcription on this worker.
   decoding: Serial;
+  // Decodes asked for and not yet finished.
+  pending: number;
+}
+
+// What a live transcription follows of the settings, and where it says what
+// it does.
+interface Tuning {
+  id: string;
+  settleMs: number;
+  vadThreshold: number;
+  partialEveryMs: () => number;
+  activity: Activity;
+}
+
+interface Decoded {
+  text: string | null;
+  ms: number;
+  audioMs: number;
 }
 
 // What Whisper made of silence or noise it was handed anyway: nothing, or
 // only a bracketed sound such as [Music].
 const nothingSaid = (text: string): boolean => /^[\s\p{P}]*$/u.test(text) || /^[[(][^\])]*[\])]$/.test(text);
 
-function live(whisper: Whisper, input: SpeechTranscriberOpenInput, machine: Machine): SpeechTranscriberStream {
-  const vad = new whisper.sherpa.Vad({
-    sileroVad: { model: whisper.vadModel, threshold: 0.5, minSilenceDuration: MIN_SILENCE_SECONDS, minSpeechDuration: MIN_SPEECH_SECONDS, maxSpeechDuration: MAX_SPEECH_SECONDS, windowSize: WINDOW },
+const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)} s`;
+const decodedIn = ({ ms, audioMs }: Decoded): string => `${seconds(audioMs)} of audio in ${Math.round(ms)} ms, real-time factor ${(audioMs > 0 ? ms / audioMs : 0).toFixed(2)}`;
+const quoted = (text: string): string => `“${text}”`;
+const threadsSaid = (threads: number): string => `${threads} thread${threads === 1 ? '' : 's'}`;
+
+function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machine, tuning: Tuning): SpeechTranscriberStream {
+  const { model } = loaded;
+  const note = (kind: string, detail: string, extra: { ms?: number; audioMs?: number } = {}): void => tuning.activity.record(tuning.id, kind, detail, extra);
+  const vad = new loaded.sherpa.Vad({
+    sileroVad: { model: loaded.vadModel, threshold: tuning.vadThreshold, minSilenceDuration: tuning.settleMs / 1000, minSpeechDuration: MIN_SPEECH_SECONDS, maxSpeechDuration: MAX_SPEECH_SECONDS, windowSize: WINDOW },
     sampleRate: RATE,
     numThreads: 1,
     provider: 'cpu',
@@ -63,8 +85,14 @@ function live(whisper: Whisper, input: SpeechTranscriberOpenInput, machine: Mach
   const settled = new Set<string>();
   let partialRunning = false;
   let lastPartial = 0;
-  let partialEvery = FIRST_PARTIAL_EVERY;
+  // A partial comes no more often than twice as long as one takes, so a slow
+  // worker keeps up with what it settles.
+  let keepingUp = 0;
   let closed = false;
+  let windowFrom: number | null = null;
+  let windowAudio = 0;
+  let lastChunkAt: number | null = null;
+  let longestGap = 0;
   const events = new Serial();
   const work = new Set<Promise<void>>();
   const ms = (samples: number): number => Math.round((samples * 1000) / RATE);
@@ -73,28 +101,40 @@ function live(whisper: Whisper, input: SpeechTranscriberOpenInput, machine: Mach
     work.add(promise);
     void promise.finally(() => work.delete(promise));
   };
-  const publish = (event: SpeechTranscriberEvent): Promise<void> => events.run(async () => {
-    if (closed) return;
+  const publish = (event: SpeechTranscriberEvent): Promise<boolean> => events.run(async () => {
+    if (closed) return false;
     const taken = await input.publish(event);
-    if (!taken.ok) closed = true;
+    if (taken.ok) return true;
+    closed = true;
+    note('error', `The ${event.kind} was refused, so the stream ended: ${taken.message}`);
+    return false;
   });
   const fail = (thrown: unknown): void => {
     if (closed) return;
     closed = true;
-    input.fail({ ok: false, message: `Whisper could not transcribe: ${messageOf(thrown)}`, retriable: true });
+    const message = `${model.title} could not transcribe: ${messageOf(thrown)}`;
+    note('error', message);
+    input.fail({ ok: false, message, retriable: true });
   };
-  const decode = (samples: Float32Array): Promise<string | null> => whisper.decoding.run(async () => {
-    if (closed) return null;
-    const began = machine.now();
-    const stream = whisper.recognizer.createStream();
-    stream.acceptWaveform({ samples, sampleRate: RATE });
-    await whisper.recognizer.decodeAsync(stream);
-    const text = whisper.recognizer.getResult(stream).text.trim();
-    // A partial comes no more often than twice as long as one takes, so a
-    // slow worker keeps up with what it settles.
-    partialEvery = Math.max(FIRST_PARTIAL_EVERY, Math.round((2 * (machine.now() - began) * RATE) / 1000));
-    return nothingSaid(text) ? null : text;
-  });
+  // A decode no longer wanted by its turn, such as a partial of an utterance
+  // that has since ended, is skipped, so the final waits on less.
+  const decode = (samples: Float32Array, unwanted: () => boolean = () => false): Promise<Decoded | null> => {
+    if (loaded.pending > 0) note('queued', `${loaded.pending} decode${loaded.pending === 1 ? '' : 's'} ahead of this one.`);
+    loaded.pending += 1;
+    return loaded.decoding.run(async () => {
+      if (closed || unwanted()) return null;
+      const began = machine.now();
+      const stream = loaded.recognizer.createStream();
+      stream.acceptWaveform({ samples, sampleRate: RATE });
+      await loaded.recognizer.decodeAsync(stream);
+      const text = loaded.recognizer.getResult(stream).text.trim();
+      const took = machine.now() - began;
+      keepingUp = Math.round((2 * took * RATE) / 1000);
+      return { text: nothingSaid(text) ? null : text, ms: took, audioMs: ms(samples.length) };
+    }).finally(() => {
+      loaded.pending -= 1;
+    });
+  };
 
   const remember = (samples: Float32Array): void => {
     recent.push(samples);
@@ -115,19 +155,60 @@ function live(whisper: Whisper, input: SpeechTranscriberOpenInput, machine: Mach
     return joined.subarray(Math.max(0, from - recentStart));
   };
 
+  // How much audio arrived for each second of wall time, and the longest
+  // wait between two pieces of it.
+  const noteArrival = (now: number): void => {
+    if (windowFrom !== null && windowAudio > 0) {
+      const wall = now - windowFrom;
+      note('audio', `${windowAudio} ms of audio arrived in ${wall} ms; the longest wait between pieces was ${longestGap} ms.`, { ms: wall, audioMs: windowAudio });
+    }
+    windowFrom = now;
+    windowAudio = 0;
+    longestGap = 0;
+  };
+  const arrived = (samples: number): void => {
+    const now = machine.now();
+    if (lastChunkAt !== null) longestGap = Math.max(longestGap, now - lastChunkAt);
+    lastChunkAt = now;
+    if (windowFrom === null) {
+      windowFrom = now;
+      return;
+    }
+    windowAudio += ms(samples);
+    if (now - windowFrom >= AUDIO_EVERY_MS) noteArrival(now);
+  };
+
+  const started = (id: string, atMs: number): void => {
+    void publish({ kind: 'speech-started', atMs });
+    note('speech-started', `${id} began at ${seconds(atMs)} of audio.`);
+  };
   const settle = (segment: SpeechSegment): void => {
     const startMs = ms(segment.start);
     const endMs = ms(segment.start + segment.samples.length);
     let id = current?.id;
     if (id === undefined) {
       id = `u${++utterances}`;
-      void publish({ kind: 'speech-started', atMs: startMs });
+      started(id, startMs);
     }
     const utteranceId = id;
     current = null;
     settled.add(utteranceId);
     void publish({ kind: 'speech-ended', atMs: endMs });
-    track(decode(segment.samples).then((text) => (text === null ? undefined : publish({ kind: 'final', utteranceId, text, startMs, endMs })), fail));
+    note('speech-ended', `${utteranceId} ended at ${seconds(endMs)} of audio.`);
+    const endedAt = machine.now();
+    track(decode(segment.samples).then(async (decoded) => {
+      if (decoded === null) return;
+      const extra = { ms: decoded.ms, audioMs: decoded.audioMs };
+      if (decoded.text === null) {
+        note('final', `${utteranceId}: nothing said; ${decodedIn(decoded)}.`, extra);
+        return;
+      }
+      note('final', `${utteranceId}: ${quoted(decoded.text)}; ${decodedIn(decoded)}.`, extra);
+      if (await publish({ kind: 'final', utteranceId, text: decoded.text, startMs, endMs })) {
+        const latency = machine.now() - endedAt;
+        note('latency', `${utteranceId}: its final was published ${Math.round(latency)} ms after speech ended.`, { ms: latency });
+      }
+    }, fail));
   };
   const drain = (): void => {
     while (!vad.isEmpty()) {
@@ -137,14 +218,24 @@ function live(whisper: Whisper, input: SpeechTranscriberOpenInput, machine: Mach
     }
   };
   const partial = (): void => {
-    if (current === null || partialRunning || closed || heard - Math.max(current.from, lastPartial) < partialEvery) return;
+    const every = Math.max(Math.round((tuning.partialEveryMs() * RATE) / 1000), keepingUp);
+    if (current === null || partialRunning || closed || heard - current.from < FIRST_PARTIAL || heard - Math.max(current.from, lastPartial) < every) return;
     const { id, from } = current;
     partialRunning = true;
     lastPartial = heard;
-    track(decode(recentFrom(from).slice()).then((text) => {
+    track(decode(recentFrom(from).slice(), () => settled.has(id)).then(async (decoded) => {
       partialRunning = false;
-      if (text !== null && !settled.has(id)) return publish({ kind: 'partial', utteranceId: id, text });
-      return undefined;
+      if (decoded === null) {
+        if (!closed) note('skipped', `${id}: its partial was not decoded, as speech ended before its turn.`);
+        return;
+      }
+      const extra = { ms: decoded.ms, audioMs: decoded.audioMs };
+      if (decoded.text === null) note('partial', `${id}: nothing said yet; ${decodedIn(decoded)}.`, extra);
+      else if (settled.has(id)) note('partial', `${id}: ${quoted(decoded.text)}, not published, as its final came first; ${decodedIn(decoded)}.`, extra);
+      else {
+        note('partial', `${id}: ${quoted(decoded.text)}; ${decodedIn(decoded)}.`, extra);
+        await publish({ kind: 'partial', utteranceId: id, text: decoded.text });
+      }
     }, (thrown: unknown) => {
       partialRunning = false;
       fail(thrown);
@@ -155,8 +246,10 @@ function live(whisper: Whisper, input: SpeechTranscriberOpenInput, machine: Mach
       vad.flush();
       drain();
       if (current !== null) {
+        const { id } = current;
         current = null;
         void publish({ kind: 'speech-ended', atMs: ms(heard) });
+        note('speech-ended', `${id} ended at ${seconds(ms(heard))} of audio, as the stream settled.`);
       }
     }
     while (work.size > 0) await Promise.all([...work]);
@@ -169,6 +262,7 @@ function live(whisper: Whisper, input: SpeechTranscriberOpenInput, machine: Mach
     async write(audio) {
       if (closed) return;
       const samples = floatOf(audio);
+      arrived(samples.length);
       remember(samples);
       const joined = new Float32Array(waiting.length + samples.length);
       joined.set(waiting);
@@ -180,81 +274,204 @@ function live(whisper: Whisper, input: SpeechTranscriberOpenInput, machine: Mach
           heard += WINDOW;
           if (current === null && vad.isDetected()) {
             current = { id: `u${++utterances}`, from: Math.max(0, heard - LAG) };
-            void publish({ kind: 'speech-started', atMs: ms(current.from) });
+            started(current.id, ms(current.from));
           }
           drain();
         }
       } catch (thrown) {
-        return { ok: false, message: `Whisper's voice detector could not take the audio: ${messageOf(thrown)}`, retriable: true };
+        const message = `The voice detector could not take the audio: ${messageOf(thrown)}`;
+        note('error', message);
+        return { ok: false, message, retriable: true };
       }
       waiting = joined.slice(at);
       partial();
       return undefined;
     },
     async flush() {
+      note('flush', 'Settling what was heard so far.');
       await settleAll();
     },
     async end() {
+      noteArrival(machine.now());
       await settleAll();
+      note('ended', closed ? 'The stream ended after an event was refused or decoding failed.' : `No more audio came: ${seconds(ms(heard))} heard in all.`);
     },
     async cancel() {
+      const ended = closed;
       closed = true;
+      noteArrival(machine.now());
       while (work.size > 0) await Promise.all([...work]);
       recent = [];
+      note('cancelled', ended ? 'Cancelled once the stream had ended.' : `Cancelled after ${seconds(ms(heard))} of audio.`);
     },
   };
 }
 
-// Whisper on this worker: it installs sherpa-onnx in the application's own
-// directory, downloads the model to the engine's, and loads it, all from the
-// moment it mounts, saying how far it has got meanwhile.
-export function whisper(context: SpeechTranscriberContext, machine: Machine, files: readonly Remote[] = WHISPER_FILES): SpeechTranscriberImplementation {
-  const models = context.directories.placed;
-  const threads = Math.max(1, Math.min(8, machine.cores - 1));
-  const preparation = new Preparation<Whisper>(machine, 'Whisper', async (report) => {
-    const runtime = await sherpaOnnx(machine, context.directories.private, report);
+function recognizerConfig(model: Model, directory: string, threads: number): object {
+  const at = (name: string): string => join(directory, name);
+  const { recipe } = model;
+  const common = { tokens: at(recipe.tokens), numThreads: threads, provider: 'cpu', debug: 0 };
+  const featConfig = { sampleRate: RATE, featureDim: 80 };
+  switch (recipe.kind) {
+    case 'whisper':
+      return { featConfig, modelConfig: { whisper: { encoder: at(recipe.encoder), decoder: at(recipe.decoder), language: 'en', task: 'transcribe', tailPaddings: -1 }, ...common } };
+    case 'moonshine':
+      return { featConfig, modelConfig: { moonshine: { preprocessor: at(recipe.preprocessor), encoder: at(recipe.encoder), uncachedDecoder: at(recipe.uncachedDecoder), cachedDecoder: at(recipe.cachedDecoder) }, ...common } };
+    case 'nemo-transducer':
+      return { featConfig, modelConfig: { transducer: { encoder: at(recipe.encoder), decoder: at(recipe.decoder), joiner: at(recipe.joiner) }, modelType: 'nemo_transducer', ...common } };
+  }
+}
+
+function changes(before: Settings, after: Settings, models: readonly Model[]): string[] {
+  const said: string[] = [];
+  if (before.model !== after.model) said.push(`model ${modelOf(before.model, models).title} to ${modelOf(after.model, models).title}`);
+  if (before.settleMs !== after.settleMs) said.push(`settling pause ${before.settleMs} to ${after.settleMs} ms`);
+  if (before.vadThreshold !== after.vadThreshold) said.push(`speech threshold ${before.vadThreshold} to ${after.vadThreshold}`);
+  if (before.partialEveryMs !== after.partialEveryMs) said.push(`partials every ${before.partialEveryMs} to ${after.partialEveryMs} ms`);
+  if (before.threads !== after.threads) said.push(`threads ${before.threads || 'automatic'} to ${after.threads || 'automatic'}`);
+  return said;
+}
+
+// Transcription on this worker: it installs sherpa-onnx in the application's
+// own directory, downloads the model its settings name to the engine's, and
+// loads it, all from the moment it mounts, saying how far it has got
+// meanwhile. It follows the settings from then on: another model, or another
+// number of threads, is prepared in place of the one in use, and every other
+// model's files are removed once it is ready.
+export function transcriber(context: SpeechTranscriberContext, machine: Machine, models: readonly Model[] = MODELS, silero: Remote = SILERO): SpeechTranscriberImplementation {
+  const placed = context.directories.placed;
+  const activity = new Activity(context.store, machine, context.currentWorker);
+  let settings: Settings | null = null;
+  let current: { model: Model; threads: number; preparation: Preparation<Loaded>; abort: AbortController } | null = null;
+  let streams = 0;
+  let disposed = false;
+  const reading = new Serial();
+
+  const load = async (model: Model, threads: number, signal: AbortSignal, report: (reason: string) => void): Promise<Prepared<Loaded>> => {
+    const began = machine.now();
+    const unwanted = { ok: false as const, reason: `${model.title} is no longer the chosen model` };
+    activity.record('', 'preparing', `Getting ${model.title} ready, to decode with ${threadsSaid(threads)}.`);
+    const runtime = await sherpaOnnx(machine, context.directories.private, (reason) => {
+      report(reason);
+      activity.record('', 'installing', reason);
+    });
     if (!runtime.ok) return runtime;
-    if (!(await present(models, files))) {
-      const fetched = await fetchAll(machine, files, models, (bytes, total) => report(`Downloading Whisper distil-large-v3 to this worker: ${megabytes(bytes)} of ${megabytes(total)} MB.`));
+    const directory = join(placed, model.id);
+    await adopt(placed, directory, model.files);
+    if (!(await present(placed, [silero])) || !(await present(directory, model.files))) {
+      const total = silero.bytes + bytesOf(model);
+      const from = machine.now();
+      let noted = -1;
+      const progress = (bytes: number): void => {
+        report(`Downloading ${model.title} to this worker: ${megabytes(bytes)} of ${megabytes(total)} MB.`);
+        const step = Math.floor((bytes / total) * DOWNLOAD_STEPS);
+        if (step <= noted || step >= DOWNLOAD_STEPS) return;
+        noted = step;
+        activity.record('', 'downloading', `${model.title}: ${megabytes(bytes)} of ${megabytes(total)} MB.`);
+      };
+      const detector = await fetchFile(machine, silero, placed, progress, signal);
+      if (!detector.ok) return detector;
+      const fetched = await fetchAll(machine, model.files, directory, (bytes) => progress(silero.bytes + bytes), signal);
       if (!fetched.ok) return fetched;
+      const took = machine.now() - from;
+      activity.record('', 'downloaded', `${model.title} is on this worker, ${megabytes(total)} MB, after ${seconds(took)}.`, { ms: took });
     }
-    report('Loading Whisper into memory.');
+    if (signal.aborted) return unwanted;
+    report(`Loading ${model.title} into memory.`);
+    activity.record('', 'loading', `Loading ${model.title} into memory.`);
+    const loadingFrom = machine.now();
+    let recognizer: Recognizer;
     try {
-      const recognizer = await runtime.sherpa.OfflineRecognizer.createAsync({
-        featConfig: { sampleRate: RATE, featureDim: 80 },
-        modelConfig: {
-          whisper: { encoder: join(models, 'distil-large-v3-encoder.int8.onnx'), decoder: join(models, 'distil-large-v3-decoder.int8.onnx'), language: 'en', task: 'transcribe', tailPaddings: -1 },
-          tokens: join(models, 'distil-large-v3-tokens.txt'),
-          numThreads: threads,
-          provider: 'cpu',
-          debug: 0,
-        },
-      });
-      return { ok: true, value: { sherpa: runtime.sherpa, recognizer, vadModel: join(models, 'silero_vad.onnx'), decoding: new Serial() } };
+      recognizer = await runtime.sherpa.OfflineRecognizer.createAsync(recognizerConfig(model, directory, threads));
     } catch (thrown) {
-      return { ok: false, reason: `Whisper did not load: ${messageOf(thrown)}` };
+      return { ok: false, reason: `${model.title} did not load: ${messageOf(thrown)}` };
     }
-  });
-  preparation.start();
+    if (signal.aborted) return unwanted;
+    activity.record('', 'ready', `${model.title} is ready: loaded in ${seconds(machine.now() - loadingFrom)}, ${seconds(machine.now() - began)} in all.`, { ms: machine.now() - began });
+    const freed = await removeAllBut(placed, [model.id, silero.name], signal);
+    if (freed.removed.length > 0) activity.record('', 'freed', `Removed ${freed.removed.join(', ')} from this worker: ${megabytes(freed.bytes)} MB.`);
+    for (const failed of freed.failed) activity.record('', 'error', `Could not remove ${failed}.`);
+    return { ok: true, value: { model, sherpa: runtime.sherpa, recognizer, vadModel: join(placed, silero.name), decoding: new Serial(), pending: 0 } };
+  };
+
+  const prepare = (next: Settings): void => {
+    const model = modelOf(next.model, models);
+    const threads = threadsFor(next.threads, machine.cores);
+    if (current !== null && current.model.id === model.id && current.threads === threads) return;
+    const previous = current;
+    if (previous !== null) {
+      previous.preparation.dispose();
+      previous.abort.abort();
+      activity.record('', 'switching', previous.model.id === model.id ? `${model.title} loads again, to decode with ${threadsSaid(threads)}.` : `From ${previous.model.title} to ${model.title}.`);
+    }
+    const abort = new AbortController();
+    const preparation = new Preparation<Loaded>(machine, model.title, async (report) => {
+      const prepared = await load(model, threads, abort.signal, report);
+      if (!prepared.ok && !abort.signal.aborted) activity.record('', 'failed', `Getting ${model.title} ready did not finish: ${prepared.reason}.`);
+      return prepared;
+    });
+    current = { model, threads, preparation, abort };
+    activity.setModel(model.title);
+    preparation.start();
+  };
+
+  const follow = async (): Promise<void> => {
+    if (disposed) return;
+    let next = settings ?? settingsOf(null, models);
+    try {
+      const read = await context.store.getJson(SETTINGS_KEY);
+      if (read.ok) next = settingsOf(read.value, models);
+      else activity.record('', 'error', `The settings could not be read, so those in use stay: ${read.message}`);
+    } catch (thrown) {
+      activity.record('', 'error', `The settings could not be read, so those in use stay: ${messageOf(thrown)}`);
+    }
+    if (disposed) return;
+    const said = settings === null ? [] : changes(settings, next, models);
+    if (said.length > 0) activity.record('', 'settings', `Changed ${said.join('; ')}.`);
+    settings = next;
+    prepare(next);
+  };
+
+  const watches: Subscription[] = [
+    context.store.watch('settings/', (change) => {
+      if (change.key === SETTINGS_KEY) void reading.run(follow);
+    }),
+    context.store.watch(activity.key, (change) => {
+      if (change.key === activity.key && change.kind === 'deleted') activity.forget();
+    }),
+  ];
+  void reading.run(follow);
+
   return {
     async probe() {
-      return preparation.probe();
+      if (current === null) return { ready: false, reason: SETTLING };
+      return current.preparation.probe();
     },
     async open(input) {
-      if (!english(input.language)) return { ok: false, message: `Whisper distil-large-v3 hears English alone, not ${input.language}`, retriable: false, field: 'language' };
-      const ready = preparation.value();
-      if (ready === null) {
-        const probed = preparation.probe();
-        return { ok: false, unavailable: true, message: probed.ready ? 'Whisper is not ready on this worker.' : probed.reason };
+      const model = current?.model ?? modelOf(settings?.model ?? DEFAULTS.model, models);
+      if (!english(input.language)) return { ok: false, message: `${model.title} hears English alone, not ${input.language}`, retriable: false, field: 'language' };
+      const ready = current?.preparation.value() ?? null;
+      if (ready === null || settings === null) {
+        const probed = current?.preparation.probe() ?? { ready: false as const, reason: SETTLING };
+        return { ok: false, unavailable: true, message: probed.ready ? `${model.title} is not ready on this worker.` : probed.reason };
       }
+      const id = `s${++streams}`;
+      activity.record(id, 'opened', `In ${input.language}, with ${ready.model.title}.`, { model: ready.model.title });
       try {
-        return live(ready, input, machine);
+        return live(ready, input, machine, { id, settleMs: settings.settleMs, vadThreshold: settings.vadThreshold, partialEveryMs: () => settings?.partialEveryMs ?? DEFAULTS.partialEveryMs, activity });
       } catch (thrown) {
-        return { ok: false, message: `Whisper's voice detector did not start: ${messageOf(thrown)}`, retriable: true };
+        const message = `The voice detector did not start: ${messageOf(thrown)}`;
+        activity.record(id, 'error', message);
+        return { ok: false, message, retriable: true };
       }
     },
     async dispose() {
-      preparation.dispose();
+      disposed = true;
+      for (const watch of watches) watch.unsubscribe();
+      current?.preparation.dispose();
+      current?.abort.abort();
+      activity.record('', 'disposed', 'Taken off this worker.');
+      await activity.close();
     },
   };
 }

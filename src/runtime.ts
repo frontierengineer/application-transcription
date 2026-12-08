@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homeOf, lastLines, locateNpm, type Machine, messageOf, run } from './machine.ts';
 
-// sherpa-onnx runs Whisper and the voice activity detector. Its Node package carries a prebuilt addon for
+// sherpa-onnx runs the models and the voice activity detector. Its Node package carries a prebuilt addon for
 // each platform, so it is installed on the worker itself, with npm, rather
 // than bundled by the Host, which may be another platform.
 export const SHERPA_ONNX_VERSION = '2.0.3';

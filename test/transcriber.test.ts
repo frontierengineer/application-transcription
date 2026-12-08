@@ -1,27 +1,37 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SpeechTranscriberEvent, SpeechTranscriberImplementation, SpeechTranscriberStream } from '../../application';
-import { whisper } from '../src/transcriber.ts';
-import { contextOf, eventually, harness, type Harness, pcm, remoteOf } from './harness.ts';
+import type { ActivityRecord } from '../src/activity.ts';
+import { MODELS } from '../src/models.ts';
+import { SETTINGS_KEY } from '../src/settings.ts';
+import { transcriber } from '../src/transcriber.ts';
+import { contextOf, eventually, FAKE_SILERO, fakeModel, harness, type Harness, pcm } from './harness.ts';
 
-const FILES = ['distil-large-v3-encoder.int8.onnx', 'distil-large-v3-decoder.int8.onnx', 'distil-large-v3-tokens.txt', 'silero_vad.onnx'].map((name) => remoteOf(name, `the contents of ${name}`));
+const WHISPER = fakeModel('whisper', 'Whisper');
+const OTHER = fakeModel('other', 'Other model');
+const MODELS_HERE = [WHISPER.model, OTHER.model];
 
 function served(h: Harness): void {
-  for (const { remote, bytes } of FILES) h.served.set(remote.url, bytes);
+  for (const { remote, bytes } of [...WHISPER.served, ...OTHER.served]) h.served.set(remote.url, bytes);
 }
 
 async function ready(h: Harness): Promise<SpeechTranscriberImplementation> {
   served(h);
-  return whisper(contextOf(h), h.machine, FILES.map(({ remote }) => remote));
+  return transcriber(contextOf(h), h.machine, MODELS_HERE, FAKE_SILERO.remote);
+}
+
+async function readied(engine: SpeechTranscriberImplementation): Promise<void> {
+  let probed = await engine.probe();
+  for (const deadline = Date.now() + 3000; !('ready' in probed && probed.ready); probed = await engine.probe()) {
+    assert.ok(Date.now() < deadline, `the engine never became ready: ${JSON.stringify(probed)}`);
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+  }
 }
 
 async function opened(engine: SpeechTranscriberImplementation, events: SpeechTranscriberEvent[], language = 'en-US'): Promise<SpeechTranscriberStream> {
-  let probed = await engine.probe();
-  for (const deadline = Date.now() + 3000; !('ready' in probed && probed.ready); probed = await engine.probe()) {
-    assert.ok(Date.now() < deadline, `Whisper never became ready: ${JSON.stringify(probed)}`);
-    await new Promise((resolve) => { setTimeout(resolve, 5); });
-  }
+  await readied(engine);
   const stream = await engine.open({ language, publish: async (event) => { events.push(event); return { ok: true, value: undefined }; }, fail: (failure) => { throw new Error(`failed: ${failure.message}`); } });
   assert.ok('write' in stream, `expected a stream, got ${JSON.stringify(stream)}`);
   return stream;
@@ -36,17 +46,45 @@ async function say(stream: SpeechTranscriberStream, ...parts: [number, number][]
   }
 }
 
-test('Whisper downloads its model to the engine\'s directory and loads it from there, in English, with Silero beside it', async () => {
+const activityIn = (h: Harness): ActivityRecord | undefined => h.store.values.get('activity/worker-1') as ActivityRecord | undefined;
+
+test('the model the settings name is downloaded to a directory of its own and loaded from there, in English, with Silero beside it', async () => {
   const h = harness();
+  h.store.values.set(SETTINGS_KEY, { model: 'other', settleMs: 900, vadThreshold: 0.4, threads: 3 });
   const engine = await ready(h);
-  const events: SpeechTranscriberEvent[] = [];
-  await opened(engine, events);
-  const config = h.sherpa.recognizerConfigs[0] as { modelConfig: { whisper: { encoder: string; language: string }; tokens: string } };
-  assert.equal(config.modelConfig.whisper.encoder, join(h.directories.placed, 'distil-large-v3-encoder.int8.onnx'));
+  await opened(engine, []);
+  const config = h.sherpa.recognizerConfigs[0] as { modelConfig: { whisper: { encoder: string; language: string }; tokens: string; numThreads: number } };
+  assert.equal(config.modelConfig.whisper.encoder, join(h.directories.placed, 'other', 'other-encoder.onnx'));
   assert.equal(config.modelConfig.whisper.language, 'en');
-  assert.equal(config.modelConfig.tokens, join(h.directories.placed, 'distil-large-v3-tokens.txt'));
-  assert.equal((h.sherpa.vadConfigs[0] as { sileroVad: { model: string } }).sileroVad.model, join(h.directories.placed, 'silero_vad.onnx'));
+  assert.equal(config.modelConfig.tokens, join(h.directories.placed, 'other', 'other-tokens.txt'));
+  assert.equal(config.modelConfig.numThreads, 3);
+  const vad = (h.sherpa.vadConfigs[0] as { sileroVad: { model: string; minSilenceDuration: number; threshold: number } }).sileroVad;
+  assert.equal(vad.model, join(h.directories.placed, 'silero_vad.onnx'));
+  assert.equal(vad.minSilenceDuration, 0.9);
+  assert.equal(vad.threshold, 0.4);
   assert.deepEqual(await engine.probe(), { ready: true });
+  assert.equal(h.fetched.some(({ url }) => url.includes('whisper')), false, 'the model not chosen is never downloaded');
+  await engine.dispose?.();
+});
+
+test('with no settings it runs the default, Whisper base.en, settling after 0.7 s on all cores but one', async () => {
+  const h = harness();
+  const encoder = MODELS.find((model) => model.id === 'whisper-base-en')?.files[0];
+  assert.ok(encoder);
+  h.served.set(encoder.url, new Uint8Array(encoder.bytes));
+  const engine = transcriber(contextOf(h), h.machine, MODELS, FAKE_SILERO.remote);
+  await eventually('the download is tried', () => h.fetched.some(({ url }) => url === encoder.url));
+  let reason = '';
+  for (const deadline = Date.now() + 3000; !/did not finish/.test(reason); reason = ((await engine.probe()) as { reason?: string }).reason ?? '') {
+    assert.ok(Date.now() < deadline, `the download was never checked: ${reason}`);
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+  }
+  assert.match(reason, /^Getting Whisper base\.en ready on this worker did not finish: base\.en-encoder\.int8\.onnx arrived damaged\./);
+  await engine.dispose?.();
+  const loaded = harness();
+  await opened(await ready(loaded), []);
+  assert.equal((loaded.sherpa.recognizerConfigs[0] as { modelConfig: { numThreads: number } }).modelConfig.numThreads, 3, 'four cores give three threads');
+  assert.equal((loaded.sherpa.vadConfigs[0] as { sileroVad: { minSilenceDuration: number; threshold: number } }).sileroVad.minSilenceDuration, 0.7);
 });
 
 test('what is said is published as it is heard: speech-started, a partial, speech-ended and its final, timed in the stream\'s audio', async () => {
@@ -67,6 +105,23 @@ test('what is said is published as it is heard: speech-started, a partial, speec
   assert.ok(final.startMs >= 950 && final.startMs <= 1050 && final.endMs >= 2950 && final.endMs <= 3050, JSON.stringify(final));
   assert.equal(final.text, `heard ${final.endMs - final.startMs} ms`);
   assert.equal((events.find((event) => event.kind === 'partial') as { utteranceId: string }).utteranceId, 'u1');
+  assert.ok((h.sherpa.decoded[0] ?? 0) >= 16000, `the first partial decodes a second of the utterance, not ${h.sherpa.decoded[0]} samples`);
+});
+
+test('partials come no more often than the settings say', async () => {
+  const counted = async (partialEveryMs: number): Promise<number> => {
+    const h = harness();
+    h.store.values.set(SETTINGS_KEY, { partialEveryMs });
+    const events: SpeechTranscriberEvent[] = [];
+    const stream = await opened(await ready(h), events);
+    await say(stream, [300, 0], [3000, 0.5], [800, 0]);
+    await stream.end();
+    return events.filter((event) => event.kind === 'partial').length;
+  };
+  const often = await counted(100);
+  const seldom = await counted(2000);
+  assert.ok(seldom >= 1 && seldom <= 2, `every 2 s gave ${seldom} partials`);
+  assert.ok(often > seldom * 3, `every 100 ms gave ${often}, every 2 s ${seldom}`);
 });
 
 test('two things said apart are two utterances, silence is nothing, and what Whisper makes of noise is no final', async () => {
@@ -104,22 +159,169 @@ test('flush settles what is being said at once, and cancel publishes nothing mor
   assert.ok(cancelled.length <= before + 1);
 });
 
-test('another language is refused, naming the field, and until Whisper is ready it answers Unavailable saying why', async () => {
+test('another language is refused, naming the field, and until the model is ready it answers Unavailable saying why', async () => {
   const h = harness();
   const engine = await ready(h);
-  assert.deepEqual(await engine.open({ language: 'fr-FR', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, message: 'Whisper distil-large-v3 hears English alone, not fr-FR', retriable: false, field: 'language' });
+  assert.deepEqual(await engine.open({ language: 'fr-FR', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, message: 'Whisper hears English alone, not fr-FR', retriable: false, field: 'language' });
+  await engine.dispose?.();
 
   const offline = harness();
-  const waiting = whisper(contextOf(offline), offline.machine, FILES.map(({ remote }) => remote));
-  await eventually('the download is tried', () => offline.fetched.length > 0);
+  const waiting = transcriber(contextOf(offline), offline.machine, MODELS_HERE, FAKE_SILERO.remote);
+  await eventually('the download is tried', () => offline.fetched.some(({ url }) => url.includes('whisper')));
   await new Promise((resolve) => { setTimeout(resolve, 20); });
-  const reason = 'Getting Whisper ready on this worker did not finish: models.test answered 404 for distil-large-v3-encoder.int8.onnx. It is tried again in 1 min.';
+  const reason = 'Getting Whisper ready on this worker did not finish: models.test answered 404 for whisper-encoder.onnx. It is tried again in 1 min.';
   assert.deepEqual(await waiting.probe(), { ready: false, reason });
   assert.deepEqual(await waiting.open({ language: 'en', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, unavailable: true, message: reason });
+  await eventually('the failure is in the activity', () => activityIn(offline)?.events.some((event) => event.kind === 'failed'));
   await waiting.dispose?.();
 
   const bare = harness({ installed: false });
-  const unInstalled = whisper(contextOf(bare), bare.machine, FILES.map(({ remote }) => remote));
+  const unInstalled = transcriber(contextOf(bare), bare.machine, MODELS_HERE, FAKE_SILERO.remote);
   await new Promise((resolve) => { setTimeout(resolve, 100); });
   assert.deepEqual(await unInstalled.probe(), { ready: false, reason: 'Getting Whisper ready on this worker did not finish: npm is not on this worker, and the speech runtime is installed with it. It is tried again in 1 min.' });
+  await unInstalled.dispose?.();
+});
+
+test('choosing another model prepares it, saying so, while a live transcription goes on, then frees the old one\'s files once it is ready', async () => {
+  const h = harness();
+  const engine = await ready(h);
+  const events: SpeechTranscriberEvent[] = [];
+  const stream = await opened(engine, events);
+  assert.ok(existsSync(join(h.directories.placed, 'whisper', 'whisper-encoder.onnx')));
+  h.served.delete(OTHER.served[0]!.remote.url);
+  await h.store.putJson({ key: SETTINGS_KEY, value: { model: 'other' } });
+  await eventually('the switch is tried', () => h.fetched.some(({ url }) => url.includes('other-encoder')));
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  const probed = await engine.probe();
+  assert.deepEqual(probed, { ready: false, reason: 'Getting Other model ready on this worker did not finish: models.test answered 404 for other-encoder.onnx. It is tried again in 1 min.' });
+  assert.deepEqual(await engine.open({ language: 'en', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, unavailable: true, message: (probed as { reason: string }).reason });
+  assert.ok(existsSync(join(h.directories.placed, 'whisper', 'whisper-encoder.onnx')), 'the old model stays until the new one is ready');
+
+  await say(stream, [600, 0.5], [800, 0]);
+  await stream.end();
+  assert.equal(events.filter((event) => event.kind === 'final').length, 1, 'the open stream finishes with the model it opened with');
+
+  h.served.set(OTHER.served[0]!.remote.url, OTHER.served[0]!.bytes);
+  await h.store.putJson({ key: SETTINGS_KEY, value: { model: 'whisper' } });
+  await readied(engine);
+  await h.store.putJson({ key: SETTINGS_KEY, value: { model: 'other' } });
+  await eventually('the other model loads', () => (h.sherpa.recognizerConfigs.at(-1) as { modelConfig: { tokens: string } } | undefined)?.modelConfig.tokens.endsWith('other-tokens.txt'));
+  await readied(engine);
+  assert.deepEqual(readdirSync(h.directories.placed).sort(), ['other', 'silero_vad.onnx']);
+  const said = await eventually('the switch is in the activity', () => {
+    const engineWide = activityIn(h)?.events.filter((event) => event.stream === '') ?? [];
+    return engineWide.some((event) => event.kind === 'freed' && event.detail.startsWith('Removed whisper ')) && engineWide;
+  });
+  const kinds = said.map((event) => event.kind);
+  assert.ok(kinds.includes('switching') && kinds.includes('settings'), kinds.join());
+  assert.deepEqual(said.filter((event) => event.kind === 'freed').map((event) => event.detail), ['Removed other from this worker: 0 MB.', 'Removed whisper from this worker: 0 MB.']);
+  assert.equal(said.find((event) => event.kind === 'switching')?.detail, 'From Whisper to Other model.');
+  await engine.dispose?.();
+  assert.equal(h.store.watching, 0, 'its watches end with it');
+});
+
+test('another number of threads loads the model again without downloading it, and another pause applies to the next live transcription', async () => {
+  const h = harness();
+  const engine = await ready(h);
+  await readied(engine);
+  const fetchedBefore = h.fetched.length;
+  await h.store.putJson({ key: SETTINGS_KEY, value: { threads: 2, settleMs: 1200 } });
+  await eventually('the model loads again', () => h.sherpa.recognizerConfigs.length === 2);
+  assert.equal((h.sherpa.recognizerConfigs[1] as { modelConfig: { numThreads: number } }).modelConfig.numThreads, 2);
+  assert.equal(h.fetched.length, fetchedBefore);
+  await opened(engine, []);
+  assert.equal((h.sherpa.vadConfigs.at(-1) as { sileroVad: { minSilenceDuration: number } }).sileroVad.minSilenceDuration, 1.2);
+  await h.store.putJson({ key: SETTINGS_KEY, value: { threads: 2, settleMs: 1200, partialEveryMs: 1000 } });
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(h.sherpa.recognizerConfigs.length, 2, 'what does not touch the model loads nothing');
+  await engine.dispose?.();
+});
+
+test('a model an earlier version kept beside Silero is taken into its own directory rather than downloaded again', async () => {
+  const h = harness();
+  mkdirSync(h.directories.placed, { recursive: true });
+  for (const { remote, bytes } of WHISPER.served) writeFileSync(join(h.directories.placed, remote.name), bytes);
+  writeFileSync(join(h.directories.placed, FAKE_SILERO.remote.name), FAKE_SILERO.bytes);
+  const engine = transcriber(contextOf(h), h.machine, MODELS_HERE, FAKE_SILERO.remote);
+  await readied(engine);
+  assert.deepEqual(h.fetched, []);
+  assert.deepEqual(readdirSync(join(h.directories.placed, 'whisper')).sort(), WHISPER.served.map(({ remote }) => remote.name).sort());
+  await engine.dispose?.();
+});
+
+test('the activity says what a live transcription did, with its timings, and how its audio arrived', async () => {
+  const h = harness();
+  h.sherpa.decodeMs = 30;
+  const engine = await ready(h);
+  const stream = await opened(engine, []);
+  // As a microphone sends it: a tenth of a second at a time, once with a pause.
+  let chunks = 0;
+  for (const [ms, loudness] of [[400, 0], [1500, 0.5], [800, 0]] as const) {
+    for (let done = 0; done < ms; done += 100) {
+      chunks += 1;
+      await new Promise((resolve) => { setTimeout(resolve, chunks === 8 ? 450 : 100); });
+      assert.equal(await stream.write(pcm(100, loudness)), undefined);
+    }
+  }
+  await stream.end();
+  await engine.dispose?.();
+  const record = activityIn(h);
+  assert.ok(record);
+  assert.equal(record.workerId, 'worker-1');
+  assert.equal(record.workerName, 'Laptop');
+  assert.equal(record.model, 'Whisper');
+  const own = record.events.filter((event) => event.stream === 's1');
+  const kinds = own.map((event) => event.kind);
+  for (const kind of ['opened', 'audio', 'speech-started', 'partial', 'speech-ended', 'final', 'latency', 'ended']) assert.ok(kinds.includes(kind), `${kind} in ${kinds.join()}`);
+  assert.equal(own[0]?.model, 'Whisper');
+  const final = own.find((event) => event.kind === 'final');
+  assert.ok(final && final.ms !== undefined && final.ms >= 25 && final.audioMs !== undefined && final.audioMs > 1000, JSON.stringify(final));
+  assert.match(final.detail, /^u1: “heard \d+ ms”; \d\.\d\d s of audio in \d+ ms, real-time factor 0\.\d\d\.$/);
+  const audio = own.filter((event) => event.kind === 'audio');
+  assert.ok(audio.length >= 2 && audio.length <= 4, `${audio.length} audio events for 2.7 s of audio: ${JSON.stringify(audio)}`);
+  assert.ok(audio.slice(0, -1).every((event) => (event.ms ?? 0) >= 1000), JSON.stringify(audio));
+  assert.ok(audio.some((event) => /longest wait between pieces was (4[5-9]\d|[5-9]\d\d) ms/.test(event.detail) && (event.audioMs ?? 0) / (event.ms ?? 1) < 0.9), JSON.stringify(audio));
+  const latency = own.find((event) => event.kind === 'latency');
+  assert.ok(latency && (latency.ms ?? 0) >= 25, JSON.stringify(latency));
+  const engineWide = record.events.filter((event) => event.stream === '').map((event) => event.kind);
+  assert.deepEqual(engineWide.filter((kind) => kind !== 'downloading'), ['preparing', 'downloaded', 'loading', 'ready', 'disposed']);
+  const downloading = engineWide.filter((kind) => kind === 'downloading').length;
+  assert.ok(downloading >= 1 && downloading <= 10, `a download's progress is noted in at most ten steps, not ${downloading}`);
+});
+
+test('decodes that wait their turn are noted, a partial whose speech ended before its turn is skipped, and a cleared activity starts again from what comes next', async () => {
+  const h = harness();
+  h.sherpa.decodeMs = 300;
+  const engine = await ready(h);
+  const first = await opened(engine, []);
+  const second = await opened(engine, []);
+  await Promise.all([say(first, [600, 0.5], [800, 0]), say(second, [600, 0.5], [800, 0])]);
+  await Promise.all([first.end(), second.end()]);
+  await eventually('the activity is written', () => activityIn(h)?.events.filter((event) => event.kind === 'ended').length === 2);
+  assert.ok(activityIn(h)?.events.some((event) => event.kind === 'queued'));
+  const skipped = activityIn(h)?.events.filter((event) => event.kind === 'skipped') ?? [];
+  assert.ok(skipped.length > 0 && skipped.every((event) => /^u\d: its partial was not decoded, as speech ended before its turn\.$/.test(event.detail)), JSON.stringify(activityIn(h)?.events.map((event) => `${event.stream} ${event.kind}`)));
+  assert.equal(h.sherpa.decoded.length, activityIn(h)?.events.filter((event) => event.kind === 'partial' || event.kind === 'final').length, 'a skipped partial is never decoded');
+  await h.store.delete('activity/worker-1');
+  const third = await opened(engine, []);
+  await third.end();
+  await eventually('the activity is written again', () => activityIn(h)?.events.some((event) => event.kind === 'ended'));
+  assert.deepEqual([...new Set(activityIn(h)?.events.map((event) => event.stream))], ['s3']);
+  await engine.dispose?.();
+});
+
+test('settings that cannot be read leave the defaults in use, saying so, and invalid ones are their defaults', async () => {
+  const h = harness();
+  h.store.failReads = 'the store is offline';
+  const engine = await ready(h);
+  await readied(engine);
+  assert.match((h.sherpa.recognizerConfigs[0] as { modelConfig: { tokens: string } }).modelConfig.tokens, /whisper-tokens\.txt$/);
+  await eventually('the failure is in the activity', () => activityIn(h)?.events.some((event) => event.kind === 'error' && event.detail === 'The settings could not be read, so those in use stay: the store is offline'));
+  h.store.failReads = null;
+  await h.store.putJson({ key: SETTINGS_KEY, value: { model: 'whisper-huge', settleMs: 'long', threads: 99 } });
+  await eventually('the threads apply', () => h.sherpa.recognizerConfigs.length === 2);
+  assert.equal((h.sherpa.recognizerConfigs[1] as { modelConfig: { numThreads: number; tokens: string } }).modelConfig.numThreads, 32);
+  await opened(engine, []);
+  assert.equal((h.sherpa.vadConfigs.at(-1) as { sileroVad: { minSilenceDuration: number } }).sileroVad.minSilenceDuration, 0.7);
+  await engine.dispose?.();
 });
