@@ -1,0 +1,12 @@
+{
+  "id": "github.com/frontierengineer/application-transcription",
+  "title": "Transcription",
+  "color": "#0ea5e9",
+  "description": "Transcribes what is said into a surface's microphone on your own workers, with nothing sent anywhere else: Whisper distil-large-v3 hears English. Place it on a worker in Workers, Speech; it downloads its model there the first time, about 1 GB.",
+  "worker": {
+    "speechTranscriber": {
+      "title": "Whisper",
+      "description": "Transcribes English with Whisper distil-large-v3 on the worker it is placed on, settling each thing said once you pause."
+    }
+  }
+}
