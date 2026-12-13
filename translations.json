@@ -34,7 +34,7 @@
     "info.vadThreshold": "How sure the voice detector must be that it hears speech before it listens.",
     "settings.default_mark": "(default)",
     "settings.heading": "Transcription",
-    "settings.lead": "Transcription runs on the worker it is placed on, in Workers, Speech. What you save here applies there at once: a model it does not have is downloaded, and the one it had is removed once the new one is ready. The Transcription activity panel shows what happens as someone speaks, and Transcription decoding how long each decode takes.",
+    "settings.lead": "Transcription runs on the worker it is placed on, in the Speech tab of Settings. What you save here applies there at once: a model it does not have is downloaded, and the one it had is removed once the new one is ready. The Transcription activity panel shows what happens as someone speaks, and Transcription decoding how long each decode takes.",
     "settings.listening": "Listening",
     "settings.model": "Model",
     "settings.model_size": "{megabytes} MB to download · {license}",

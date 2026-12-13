@@ -88,7 +88,7 @@ test('with no settings it runs the default, Whisper base.en, settling after 0.7 
   assert.equal((loaded.sherpa.vadConfigs[0] as { sileroVad: { minSilenceDuration: number; threshold: number } }).sileroVad.minSilenceDuration, 0.7);
 });
 
-test('what is said is published as it is heard: speech-started, a partial, speech-ended and its final, timed in the stream\'s audio', async () => {
+test('what is said is published as it is heard: speech-started, a partial, its final and speech-ended, timed in the stream\'s audio', async () => {
   const h = harness();
   const events: SpeechTranscriberEvent[] = [];
   const stream = await opened(await ready(h), events);
@@ -97,7 +97,7 @@ test('what is said is published as it is heard: speech-started, a partial, speec
   await say(stream, [1000, 0], [2000, 0.5], [1000, 0]);
   assert.equal(await stream.end(), undefined);
   const kinds = events.map((event) => event.kind);
-  assert.deepEqual(kinds.filter((kind) => kind !== 'partial'), ['speech-started', 'speech-ended', 'final']);
+  assert.deepEqual(kinds.filter((kind) => kind !== 'partial'), ['speech-started', 'final', 'speech-ended']);
   assert.ok(kinds.indexOf('partial') > 0 && kinds.indexOf('partial') < kinds.indexOf('final'), kinds.join());
   const started = events[0] as { atMs: number };
   assert.ok(started.atMs >= 900 && started.atMs <= 1100, `started at ${started.atMs}`);
@@ -143,13 +143,30 @@ test('two things said apart are two utterances, silence is nothing, and what Whi
   assert.deepEqual(heard.map((event) => event.kind), ['speech-started', 'speech-ended']);
 });
 
+test('speech has ended once its words are published, and only once when the person speaks again before they are', async () => {
+  const h = harness();
+  h.sherpa.decodeMs = 150;
+  h.store.values.set(SETTINGS_KEY, { partialEveryMs: 2000 });
+  const events: SpeechTranscriberEvent[] = [];
+  const stream = await opened(await ready(h), events);
+  await say(stream, [600, 0.5], [800, 0]);
+  assert.deepEqual(events.map((event) => event.kind), ['speech-started'], 'nothing says speech ended while its words are still decoding');
+  await say(stream, [600, 0.5]);
+  await eventually('the first words', () => events.some((event) => event.kind === 'final'));
+  await say(stream, [800, 0]);
+  await stream.end();
+  const last = events.at(-1) as { kind: string; atMs: number };
+  assert.deepEqual(events.map((event) => event.kind).filter((kind) => kind !== 'partial'), ['speech-started', 'speech-started', 'final', 'final', 'speech-ended']);
+  assert.ok(last.atMs > 1900 && last.atMs < 2100, `ended at ${last.atMs}`);
+});
+
 test('flush settles what is being said at once, and cancel publishes nothing more', async () => {
   const h = harness();
   const events: SpeechTranscriberEvent[] = [];
   const stream = await opened(await ready(h), events);
   await say(stream, [500, 0], [1000, 0.5]);
   assert.equal(await stream.flush(), undefined);
-  assert.deepEqual(events.map((event) => event.kind).filter((kind) => kind !== 'partial'), ['speech-started', 'speech-ended', 'final']);
+  assert.deepEqual(events.map((event) => event.kind).filter((kind) => kind !== 'partial'), ['speech-started', 'final', 'speech-ended']);
   const cancelled: SpeechTranscriberEvent[] = [];
   const other = await opened(await ready(harness()), cancelled);
   await say(other, [600, 0.5], [600, 0]);

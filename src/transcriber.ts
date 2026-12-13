@@ -180,6 +180,13 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     void publish({ kind: 'speech-started', atMs });
     note('speech-started', `${id} began at ${seconds(atMs)} of audio.`);
   };
+  // What is said over a reply pauses it, and 'speech-ended' with no words before it plays the reply on: so it goes
+  // once every final has, and not while the person is speaking again.
+  let finals = 0;
+  let spokeUntil = 0;
+  const spoken = (): void => {
+    if (finals === 0 && current === null) void publish({ kind: 'speech-ended', atMs: spokeUntil });
+  };
   const settle = (segment: SpeechSegment): void => {
     const startMs = ms(segment.start);
     const endMs = ms(segment.start + segment.samples.length);
@@ -191,17 +198,22 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     const utteranceId = id;
     current = null;
     settled.add(utteranceId);
-    void publish({ kind: 'speech-ended', atMs: endMs });
+    spokeUntil = endMs;
     note('speech-ended', `${utteranceId} ended at ${seconds(endMs)} of audio.`);
     const endedAt = machine.now();
+    finals += 1;
     track(decode(segment.samples, utteranceId, 'final').then(async (decoded) => {
+      finals -= 1;
       if (decoded === null) return;
       if (decoded.text === null) {
         note('final', `${utteranceId}: nothing said.`);
+        spoken();
         return;
       }
       note('final', `${utteranceId}: ${quoted(decoded.text)}`);
-      if (await publish({ kind: 'final', utteranceId, text: decoded.text, startMs, endMs })) {
+      const published = publish({ kind: 'final', utteranceId, text: decoded.text, startMs, endMs });
+      spoken();
+      if (await published) {
         const latency = machine.now() - endedAt;
         note('latency', `${utteranceId}: its final was published ${Math.round(latency)} ms after speech ended.`, { ms: latency });
       }
@@ -244,8 +256,9 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       if (current !== null) {
         const { id } = current;
         current = null;
-        void publish({ kind: 'speech-ended', atMs: ms(heard) });
+        spokeUntil = ms(heard);
         note('speech-ended', `${id} ended at ${seconds(ms(heard))} of audio, as the stream settled.`);
+        spoken();
       }
     }
     while (work.size > 0) await Promise.all([...work]);

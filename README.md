@@ -11,7 +11,7 @@ repository it is published from.
 It offers one Speech Transcriber, **Transcription**, which transcribes English
 as it is spoken with the model chosen on its configuration view, Whisper
 base.en unless another is. A person places it on a worker, and sets it as the
-main one, in Workers, Speech.
+main one, in the Speech tab of Settings.
 
 ## Models
 
@@ -30,7 +30,7 @@ fixed revision, its size and its SHA-256 (`MODELS` in `src/models.ts`).
 ## What it does
 
 From the moment it is placed on a worker, it gets the chosen model ready
-there, and its readiness in Workers, Speech says how far it has got:
+there, and its readiness in the Speech tab of Settings says how far it has got:
 
 1. **Installs sherpa-onnx**, the runtime that runs the model, at the version
    this Application pins (`SHERPA_ONNX_VERSION` in `src/runtime.ts`). Its
@@ -82,8 +82,10 @@ the model only what someone said, since Whisper, given silence or noise,
 makes up words. While someone speaks, the stream publishes `speech-started`,
 then a partial of what it has heard so far, once it has heard a second of
 it, and from then no more often than `partialEveryMs`, nor than twice as long
-as the last decode took, so a slow worker keeps up. A pause of `settleMs` settles the utterance:
-`speech-ended`, then its `final`. It does not judge turns, so an application
+as the last decode took, so a slow worker keeps up. A pause of `settleMs`
+settles the utterance: its `final`, then `speech-ended`, which waits while the
+person is already speaking again, so a reply spoken over never plays on before
+the words over it are known. It does not judge turns, so an application
 decides when the person has finished. The model decodes one piece of speech
 at a time for every live transcription on the worker; a partial whose
 utterance ended before its turn is skipped, so the final waits on less. Its
