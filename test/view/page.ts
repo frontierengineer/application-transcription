@@ -54,8 +54,8 @@ const context = () => ({
 
 Object.assign(window, {
   store,
-  mountView(which: 'configuration' | 'activity') {
-    return which === 'configuration' ? registration.configuration.mount(context()) : registration.panels.activity.mount(context());
+  mountView(which: 'configuration' | keyof typeof registration.panels) {
+    return which === 'configuration' ? registration.configuration.mount(context()) : registration.panels[which].mount(context());
   },
   unmount() {
     for (const callback of unmounts.splice(0)) callback();

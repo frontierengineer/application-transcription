@@ -91,34 +91,56 @@ finals carry no word timings.
 
 It hears English alone; another language is refused.
 
-## Activity
+## Activity and decoding
 
 The worker records what the engine does, with timings, so a person can see
-where time goes: getting a model ready (installing, downloading with its
-progress, loading, ready, failed, switching models, the files freed), and for
-each live transcription, by its own short id (`s1`, `s2`): its opening; the
-audio arriving, summed once a second as the milliseconds of audio that came
-in that second of wall time and the longest wait between two pieces of it;
-speech starting and ending in the stream's audio; each partial and final
-decode with the audio it decoded, how long it took and its real-time factor,
-and what was published; the time from the end of speech to its final being
-published; decodes waiting their turn; its end or cancelling; and errors.
+where time goes. Each live transcription has a short id of its own (`s1`,
+`s2`), and each thing said in it another (`u1`, `u2`). It keeps two logs,
+each with a panel of its own, so that the audio and the decoding, which never
+pause while someone speaks, can be watched apart from what was said and push
+none of it out of what is kept.
 
-The last 300 events of each Worker are kept in memory and written to the
-store at `activity/<workerId>`, as `{ workerId, workerName, model,
-updatedAt, events }`, at most every 250 ms and only when something changed.
-Each event is `{ at, stream, kind, detail, ms?, audioMs?, model? }`
-(`src/activity.ts`).
+| Panel | Kept at | Kept | Written at most |
+| --- | --- | --- | --- |
+| **Transcription activity** (`activity`) | `activity/<workerId>` | the last 300 events | every 300 ms |
+| **Transcription decoding** (`decoding`) | `decoding/<workerId>` | the last 300 events | every 2 s |
 
-The **Transcription activity** panel shows them, a section for each Worker,
-oldest first and kept scrolled to the newest unless the person scrolled up.
-A live transcription's events are timed from its opening, the engine's by the
-clock. A decode slower than half its audio, a final published more than a
-second after speech ended, and a second in which less than 0.9 s of audio
-arrived stand out. Each Worker's section sums up its latest live
-transcription: its model, the median decode, the median time from the end of
-speech to the final, and the rate the audio arrives at. Clear deletes the
-Worker's key; what the engine does next shows again.
+Every kind of event is in one log only (`KINDS` in `src/activity.ts`):
+
+- **Transcription activity** holds what happened to what was said, and to the
+  engine:
+  - a live transcription: `opened`; `speech-started` and `speech-ended`;
+    `queued`, a partial or final waiting for other decodes; `skipped`, a
+    partial whose speech ended before its turn; `partial` and `final`, with
+    what was heard; `latency`, the time from the end of speech to its final
+    being published; `flush`, `ended` and `cancelled`;
+  - getting a model ready: `preparing`, `installing`, `downloading` with its
+    progress, `downloaded`, `loading`, `ready`, `switching` to another model,
+    `freed`, the files removed, `settings` that changed, and `disposed`, when
+    the engine is taken off the worker;
+  - `failed` and `error`: every failure, a decode's included.
+- **Transcription decoding** holds the steady stream behind it: `audio`,
+  summed up once a second as the milliseconds of audio that came in that
+  second of wall time and the longest wait between two pieces of it; and
+  `decoded`, each decode with the audio it decoded, how long it took and its
+  real-time factor.
+
+A log is written only when something changed, as `{ workerId, workerName,
+model, updatedAt, events }`. Each event is `{ at, stream, kind, detail,
+openedAt?, ms?, audioMs?, model? }`. An earlier version kept both logs as one
+under `activity/<workerId>`: the activity panel shows such a record without
+its audio, until the engine replaces it as it next mounts.
+
+Both panels show a section for each Worker, oldest first and kept scrolled to
+the newest; for a person who scrolled up, what they are reading stays where it
+is. A live transcription's events are timed from its opening, the engine's by
+the clock. What was slow stands out: a final published more than a second
+after speech ended, a decode slower than half its audio, and a second in which
+less than 0.9 s of audio arrived. Each Worker's section sums up its latest live
+transcription: its model, with the median time from the end of speech to the
+final in one panel, and the median decode and the rate the audio arrives at in
+the other. Clear deletes that panel's key for the Worker, and leaves the other
+panel's; what the engine does next shows again.
 
 ## Checking it
 
@@ -129,7 +151,7 @@ FRONTIER_REPO=/path/to/frontier node scripts/check.mjs
 
 This type-checks the Application against the Application Interface, runs its
 tests against a stand-in for sherpa-onnx, the network and the store, drives
-its configuration view and activity panel in Chromium with Frontier's design
+its configuration view and its two panels in Chromium with Frontier's design
 system, and bundles it the way the Host does.
 
 ```

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ActivityEvent } from '../src/activity.ts';
+import { type ActivityEvent, LOGS } from '../src/activity.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const frontier = process.env.FRONTIER_REPO || join(root, '..', '..', 'frontier');
@@ -64,7 +64,7 @@ after(async () => {
   await browser?.close();
 });
 
-async function open(which: 'configuration' | 'activity', setup = '', size = { width: 900, height: 700 }): Promise<Page> {
+async function open(which: 'configuration' | 'activity' | 'decoding', setup = '', size = { width: 900, height: 700 }): Promise<Page> {
   const page = await browser!.newPage({ viewport: size, colorScheme: 'light' });
   await page.setContent('<!doctype html><html data-mode="light"><head><meta charset="utf-8"></head><body></body></html>');
   await page.addScriptTag({ content: designSystem, type: 'module' });
@@ -80,7 +80,7 @@ async function open(which: 'configuration' | 'activity', setup = '', size = { wi
 async function said(page: Page, state: string): Promise<void> {
   assert.deepEqual(await page.evaluate<string[]>(undescribed), [], `${state}: each control shown that says nothing in data-info`);
   const body = await page.evaluate<string>('document.body.innerText + " " + [...document.querySelectorAll("[data-info]")].map((element) => element.getAttribute("data-info") + element.getAttribute("data-info-title")).join(" ")');
-  assert.doesNotMatch(body, /\b(settings|activity|info)\.[a-z_]+/i, `${state}: a token shows untranslated`);
+  assert.doesNotMatch(body, /\b(settings|activity|decoding|info)\.[a-z_]+/i, `${state}: a token shows untranslated`);
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -147,51 +147,60 @@ test('the configuration view shows each model with its size and use, saves the s
 });
 
 const at = 1_765_000_000_000;
-const ev = (offset: number, stream: string, kind: string, detail: string, extra: Partial<ActivityEvent> = {}): ActivityEvent => ({ at: at + offset, stream, kind, detail, ...extra });
-const events: ActivityEvent[] = [
+const OPENED = at + 10000;
+const ev = (offset: number, stream: string, kind: string, detail: string, extra: Partial<ActivityEvent> = {}): ActivityEvent => ({ at: at + offset, stream, kind, detail, ...(stream === '' ? {} : { openedAt: OPENED }), ...extra });
+const record = (events: ActivityEvent[], extra: Record<string, unknown> = {}): string => JSON.stringify({ workerId: 'worker-1', workerName: 'Laptop', model: 'Whisper base.en', updatedAt: at + 15000, events, ...extra });
+const speech: ActivityEvent[] = [
   ev(0, '', 'preparing', 'Getting Whisper base.en ready, to decode with 3 threads.'),
   ev(4000, '', 'ready', 'Whisper base.en is ready: loaded in 1.20 s, 4.00 s in all.', { ms: 4000 }),
   ev(10000, 's1', 'opened', 'In en-US, with Whisper base.en.', { model: 'Whisper base.en' }),
-  ev(11000, 's1', 'audio', '1000 ms of audio arrived in 1001 ms; the longest wait between pieces was 104 ms.', { ms: 1001, audioMs: 1000 }),
   ev(11200, 's1', 'speech-started', 'u1 began at 0.80 s of audio.'),
-  ev(12000, 's1', 'audio', '520 ms of audio arrived in 1000 ms; the longest wait between pieces was 480 ms.', { ms: 1000, audioMs: 520 }),
-  ev(12100, 's1', 'partial', 'u1: “good morning”; 0.90 s of audio in 210 ms, real-time factor 0.23.', { ms: 210, audioMs: 900 }),
-  ev(12900, 's1', 'partial', 'u1: “good morning the build”; 1.60 s of audio in 1100 ms, real-time factor 0.69.', { ms: 1100, audioMs: 1600 }),
+  ev(12100, 's1', 'partial', 'u1: “good morning”'),
+  ev(12900, 's1', 'partial', 'u1: “good morning the build”'),
   ev(13500, 's1', 'speech-ended', 'u1 ended at 3.10 s of audio.'),
-  ev(14000, 's1', 'final', 'u1: “Good morning, the build finished.”; 2.30 s of audio in 400 ms, real-time factor 0.17.', { ms: 400, audioMs: 2300 }),
+  ev(13501, 's1', 'queued', 'u1: its final waits for 1 decode ahead of it.'),
+  ev(14000, 's1', 'final', 'u1: “Good morning, the build finished.”'),
   ev(14900, 's1', 'latency', 'u1: its final was published 1400 ms after speech ended.', { ms: 1400 }),
 ];
-const setupActivity = `window.store.put('activity/worker-1', ${JSON.stringify({ workerId: 'worker-1', workerName: 'Laptop', model: 'Whisper base.en', updatedAt: at + 15000, events })})`;
-const more = (count: number, from: number) => `(() => {
-  const record = window.store.values.get('activity/worker-1');
-  for (let n = 0; n < ${count}; n += 1) record.events.push({ at: record.events.at(-1).at + 100, stream: 's1', kind: 'partial', detail: 'u2: “more” ' + (${from} + n), ms: 100, audioMs: 1000 });
-  window.store.put('activity/worker-1', record);
-})()`;
+const decoding: ActivityEvent[] = [
+  ev(11000, 's1', 'audio', '1000 ms of audio arrived in 1001 ms; the longest wait between pieces was 104 ms.', { ms: 1001, audioMs: 1000 }),
+  ev(12000, 's1', 'audio', '520 ms of audio arrived in 1000 ms; the longest wait between pieces was 480 ms.', { ms: 1000, audioMs: 520 }),
+  ev(12100, 's1', 'decoded', 'u1, for its partial: 0.90 s of audio in 210 ms, real-time factor 0.23.', { ms: 210, audioMs: 900, model: 'Whisper base.en' }),
+  ev(12900, 's1', 'decoded', 'u1, for its partial: 1.60 s of audio in 1100 ms, real-time factor 0.69.', { ms: 1100, audioMs: 1600, model: 'Whisper base.en' }),
+  ev(14000, 's1', 'decoded', 'u1, for its final: 2.30 s of audio in 400 ms, real-time factor 0.17.', { ms: 400, audioMs: 2300, model: 'Whisper base.en' }),
+];
+const both = `window.store.put('activity/worker-1', ${record(speech)}); window.store.put('decoding/worker-1', ${record(decoding)})`;
 
-test('the activity panel shows each Worker\'s events oldest first, slow steps standing out, sums up the latest stream, keeps to the newest unless scrolled up, and clears', async () => {
-  const page = await open('activity', setupActivity, { width: 900, height: 300 });
+// Adds count events to a log as the worker would, keeping it to its cap.
+const more = (key: string, kind: string, count: number, from: number, kept: number) => `(() => {
+  const record = window.store.values.get('${key}');
+  for (let n = 0; n < ${count}; n += 1) record.events.push({ at: record.events.at(-1).at + 100, stream: 's1', openedAt: ${OPENED}, kind: '${kind}', detail: 'more ' + (${from} + n), ms: 100, audioMs: 1000 });
+  record.events.splice(0, Math.max(0, record.events.length - ${kept}));
+  window.store.put('${key}', record);
+})()`;
+const kindsShown = (page: Page) => page.evaluate<string[]>("[...document.querySelectorAll('tbody tr')].map((row) => row.dataset.kind)");
+const slowShown = (page: Page) => page.evaluate<string[]>("[...document.querySelectorAll('tbody tr[data-slow]')].map((row) => row.dataset.kind)");
+const atNewest = (page: Page) => page.evaluate<boolean>("(() => { const s = document.querySelector('frontier-scroll'); return s.scrollHeight > s.clientHeight && s.scrollHeight - s.scrollTop - s.clientHeight < 2; })()");
+const scrollTo = (page: Page, top: string) => page.evaluate(`(() => { const s = document.querySelector('frontier-scroll'); s.scrollTop = ${top}; s.dispatchEvent(new Event('scroll')); })()`);
+
+test('the activity panel shows what happened to what was said and nothing of the audio and its decoding, oldest first, timed from the opening, a late final standing out', async () => {
+  const page = await open('activity', both, { width: 900, height: 300 });
   await page.getByRole('heading', { name: 'Laptop' }).waitFor();
   await page.locator('tr[data-kind="latency"]').waitFor();
-  assert.equal(await page.locator('.summary').first().textContent(), 'Latest, s1: Whisper base.en · median decode 400 ms of 3 · speech end to final 1400 ms · audio arrives at 0.76× real time');
-  assert.deepEqual(await page.evaluate<string[]>("[...document.querySelectorAll('tbody tr')].map((row) => row.dataset.kind)"), events.map((event) => event.kind));
-  assert.deepEqual(await page.evaluate<string[]>("[...document.querySelectorAll('tbody tr[data-slow]')].map((row) => row.dataset.kind)"), ['audio', 'partial', 'latency'], 'the slow audio second, the slow partial and the slow final stand out');
-  assert.equal(await page.locator('tr[data-kind="partial"][data-slow] frontier-badge').getAttribute('data-tone'), 'warning');
+  assert.equal(await page.locator('.summary').first().textContent(), 'Latest, s1: Whisper base.en · speech end to final 1400 ms');
+  assert.deepEqual(await kindsShown(page), speech.map((event) => event.kind));
+  assert.deepEqual(await slowShown(page), ['latency']);
   assert.equal(await page.locator('tr[data-kind="final"] td.when').textContent(), 's1 +4.00 s', 'a stream\'s event is timed from its opening');
   assert.match((await page.locator('tr[data-kind="ready"] td.when').textContent()) ?? '', /^\d\d:\d\d:\d\d$/, 'the engine\'s is timed by the clock');
   assert.equal(await page.locator('tr[data-kind="latency"] td.took').textContent(), '1400 ms');
-  await eventually(async () => await page.evaluate<boolean>("(() => { const s = document.querySelector('frontier-scroll'); return s.scrollHeight > s.clientHeight && s.scrollHeight - s.scrollTop - s.clientHeight < 2; })()"), 'the newest to be in view');
+  await eventually(() => atNewest(page), 'the newest to be in view');
   await shot(page, 'activity');
 
-  await page.evaluate(more(20, 0));
-  await page.getByText('u2: “more” 19').waitFor();
-  await eventually(async () => await page.evaluate<boolean>("(() => { const s = document.querySelector('frontier-scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 2; })()"), 'new events to keep the newest in view');
-  await page.evaluate("document.querySelector('frontier-scroll').scrollTop = 0; document.querySelector('frontier-scroll').dispatchEvent(new Event('scroll'))");
-  await page.evaluate(more(5, 20));
-  await page.getByText('u2: “more” 24').waitFor();
+  await page.evaluate(more('decoding/worker-1', 'audio', 5, 0, LOGS.decoding.kept));
   await new Promise((resolve) => { setTimeout(resolve, 100); });
-  assert.equal(await page.evaluate<number>("document.querySelector('frontier-scroll').scrollTop"), 0, 'scrolled up, it stays where the person put it');
+  assert.deepEqual(await kindsShown(page), speech.map((event) => event.kind), 'the steady stream changes nothing here');
 
-  await page.evaluate(`window.store.put('activity/worker-2', ${JSON.stringify({ workerId: 'worker-2', workerName: 'Build server', model: 'Parakeet TDT 0.6B v2', updatedAt: at + 20000, events: [ev(1, '', 'failed', 'Getting Parakeet TDT 0.6B v2 ready did not finish: huggingface.co answered 503 for encoder.int8.onnx.')] })})`);
+  await page.evaluate(`window.store.put('activity/worker-2', ${record([ev(1, '', 'failed', 'Getting Parakeet TDT 0.6B v2 ready did not finish: huggingface.co answered 503 for encoder.int8.onnx.')], { workerId: 'worker-2', workerName: 'Build server', model: 'Parakeet TDT 0.6B v2', updatedAt: at + 20000 })})`);
   await page.getByRole('heading', { name: 'Build server' }).waitFor();
   assert.equal(await page.locator('section[data-worker="worker-2"] .summary').textContent(), 'Parakeet TDT 0.6B v2; no live transcription yet.');
   assert.equal(await page.locator('section[data-worker="worker-2"] frontier-badge').getAttribute('data-tone'), 'danger');
@@ -202,11 +211,89 @@ test('the activity panel shows each Worker\'s events oldest first, slow steps st
   await page.evaluate("window.store.failWrites = ''");
   await page.locator('section[data-worker="worker-1"] button').click();
   await eventually(async () => (await page.locator('section[data-worker="worker-1"]').count()) === 0, 'the cleared Worker to go');
-  assert.equal(await page.evaluate<boolean>("window.store.values.has('activity/worker-1')"), false, 'Clear deletes the Worker\'s activity key');
+  assert.equal(await page.evaluate<boolean>("window.store.values.has('activity/worker-1')"), false, 'Clear deletes the Worker\'s key');
+  assert.equal(await page.evaluate<boolean>("window.store.values.has('decoding/worker-1')"), true, 'and leaves what the other panel shows');
   await page.locator('section[data-worker="worker-2"] button').click();
   await page.getByRole('heading', { name: 'No activity yet' }).waitFor();
   await shot(page, 'activity-empty');
   await page.evaluate('window.unmount()');
   assert.equal(await page.evaluate<number>('window.store.watchers.size'), 0, 'its watch ends with it');
   await page.close();
+});
+
+test('the decoding panel shows the audio arriving and every decode with its timing, the slow ones standing out, and clears them alone', async () => {
+  const page = await open('decoding', both, { width: 900, height: 300 });
+  await page.getByRole('heading', { name: 'Laptop' }).waitFor();
+  await page.locator('tr[data-kind="decoded"]').first().waitFor();
+  assert.equal(await page.locator('.summary').first().textContent(), 'Latest, s1: Whisper base.en · median decode 400 ms of 3 · audio arrives at 0.76× real time');
+  assert.deepEqual(await kindsShown(page), decoding.map((event) => event.kind));
+  assert.deepEqual(await slowShown(page), ['audio', 'decoded'], 'the slow audio second and the slow decode stand out');
+  assert.equal(await page.locator('tr[data-kind="decoded"][data-slow] frontier-badge').getAttribute('data-tone'), 'warning');
+  assert.equal(await page.locator('tr[data-kind="audio"] td.when').first().textContent(), 's1 +1.00 s', 'timed from the opening, which the other log holds');
+  await shot(page, 'decoding');
+  await page.locator('section[data-worker="worker-1"] button').click();
+  await page.getByRole('heading', { name: 'No audio yet' }).waitFor();
+  assert.deepEqual(await page.evaluate<string[]>('[...window.store.values.keys()]'), ['activity/worker-1']);
+  await shot(page, 'decoding-empty');
+  await page.evaluate('window.unmount()');
+  assert.equal(await page.evaluate<number>('window.store.watchers.size'), 0, 'its watch ends with it');
+  await page.close();
+});
+
+for (const [which, key, kind, kept] of [['activity', 'activity/worker-1', 'partial', LOGS.speech.kept], ['decoding', 'decoding/worker-1', 'decoded', LOGS.decoding.kept]] as const) {
+  test(`the ${which} panel keeps to the newest, and for someone who scrolled up what they are reading stays where it is, even as the oldest go`, async () => {
+    const page = await open(which, both, { width: 900, height: 300 });
+    await page.getByRole('heading', { name: 'Laptop' }).waitFor();
+    await page.evaluate(more(key, kind, 20, 0, kept));
+    await page.getByText('more 19', { exact: true }).waitFor();
+    await eventually(() => atNewest(page), 'new events to keep the newest in view');
+
+    await scrollTo(page, '0');
+    await page.evaluate(more(key, kind, 5, 20, kept));
+    await page.getByText('more 24', { exact: true }).waitFor();
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    assert.equal(await page.evaluate<number>("document.querySelector('frontier-scroll').scrollTop"), 0, 'scrolled to the top, it stays there');
+
+    await page.evaluate(more(key, kind, kept, 25, kept));
+    await page.getByText(`more ${24 + kept}`, { exact: true }).waitFor();
+    assert.equal((await kindsShown(page)).length, kept, 'the log is full');
+    const topOf = (detail: string) => page.evaluate<number>(`[...document.querySelectorAll('td.detail')].find((cell) => cell.textContent === '${detail}').getBoundingClientRect().top`);
+    await page.evaluate("[...document.querySelectorAll('td.detail')].find((cell) => cell.textContent === 'more 150').scrollIntoView({ block: 'center' })");
+    await scrollTo(page, 's.scrollTop');
+    const before = await topOf('more 150');
+    await page.evaluate(more(key, kind, 40, 25 + kept, kept));
+    await page.getByText(`more ${64 + kept}`, { exact: true }).waitFor();
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    assert.equal((await kindsShown(page)).length, kept, 'forty of the oldest went as forty came');
+    assert.ok(Math.abs((await topOf('more 150')) - before) < 2, `what they are reading moved from ${before} to ${await topOf('more 150')}`);
+
+    await scrollTo(page, 's.scrollHeight');
+    await page.evaluate(more(key, kind, 3, 65 + kept, kept));
+    await page.getByText(`more ${67 + kept}`, { exact: true }).waitFor();
+    await eventually(() => atNewest(page), 'scrolled back down, it follows again');
+    await page.close();
+  });
+}
+
+test('what an earlier version kept of both as one shows in the activity panel without its audio, and nothing of it in the decoding panel', async () => {
+  const old = [
+    ev(10000, 's1', 'opened', 'In en-US, with Whisper base.en.', { model: 'Whisper base.en', openedAt: undefined }),
+    ev(11000, 's1', 'audio', '1000 ms of audio arrived in 1001 ms; the longest wait between pieces was 104 ms.', { ms: 1001, audioMs: 1000, openedAt: undefined }),
+    ev(12100, 's1', 'partial', 'u1: “good morning”; 0.90 s of audio in 810 ms, real-time factor 0.90.', { ms: 810, audioMs: 900, openedAt: undefined }),
+    ev(14900, 's1', 'latency', 'u1: its final was published 400 ms after speech ended.', { ms: 400, openedAt: undefined }),
+  ];
+  const setup = `window.store.put('activity/worker-1', ${record(old)}); window.store.put('activity/worker-2', ${record([old[1]!], { workerId: 'worker-2', workerName: 'Studio' })})`;
+  const page = await open('activity', setup);
+  await page.getByRole('heading', { name: 'Studio' }).waitFor();
+  await page.getByRole('heading', { name: 'Laptop' }).waitFor();
+  assert.deepEqual(await kindsShown(page), ['opened', 'partial', 'latency']);
+  assert.deepEqual(await slowShown(page), []);
+  assert.equal(await page.locator('section[data-worker="worker-1"] .summary').textContent(), 'Latest, s1: Whisper base.en · speech end to final 400 ms');
+  assert.equal(await page.locator('tr[data-kind="latency"] td.when').textContent(), 's1 +4.90 s');
+  await page.getByText('Nothing to show from this Worker yet.').waitFor();
+  await said(page, 'an earlier version\'s record');
+  await page.close();
+  const other = await open('decoding', setup);
+  await other.getByRole('heading', { name: 'No audio yet' }).waitFor();
+  await other.close();
 });

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { SpeechTranscriberContext, SpeechTranscriberEvent, SpeechTranscriberImplementation, SpeechTranscriberOpenInput, SpeechTranscriberStream, Subscription } from '../../application';
-import { Activity } from './activity.ts';
+import { Activity, type Extra, type Kind } from './activity.ts';
 import { adopt, fetchAll, fetchFile, megabytes, present, type Remote, removeAllBut } from './files.ts';
 import { type Machine, messageOf } from './machine.ts';
 import { bytesOf, type Model, MODELS, modelOf, SILERO } from './models.ts';
@@ -43,17 +43,10 @@ interface Loaded {
 // What a live transcription follows of the settings, and where it says what
 // it does.
 interface Tuning {
-  id: string;
   settleMs: number;
   vadThreshold: number;
   partialEveryMs: () => number;
-  activity: Activity;
-}
-
-interface Decoded {
-  text: string | null;
-  ms: number;
-  audioMs: number;
+  note: (kind: Kind, detail: string, extra?: Extra) => void;
 }
 
 // What Whisper made of silence or noise it was handed anyway: nothing, or
@@ -61,13 +54,14 @@ interface Decoded {
 const nothingSaid = (text: string): boolean => /^[\s\p{P}]*$/u.test(text) || /^[[(][^\])]*[\])]$/.test(text);
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)} s`;
-const decodedIn = ({ ms, audioMs }: Decoded): string => `${seconds(audioMs)} of audio in ${Math.round(ms)} ms, real-time factor ${(audioMs > 0 ? ms / audioMs : 0).toFixed(2)}`;
+const decodedIn = (ms: number, audioMs: number): string => `${seconds(audioMs)} of audio in ${Math.round(ms)} ms, real-time factor ${(audioMs > 0 ? ms / audioMs : 0).toFixed(2)}`;
+const decodes = (count: number): string => `${count} decode${count === 1 ? '' : 's'}`;
 const quoted = (text: string): string => `“${text}”`;
 const threadsSaid = (threads: number): string => `${threads} thread${threads === 1 ? '' : 's'}`;
 
 function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machine, tuning: Tuning): SpeechTranscriberStream {
   const { model } = loaded;
-  const note = (kind: string, detail: string, extra: { ms?: number; audioMs?: number } = {}): void => tuning.activity.record(tuning.id, kind, detail, extra);
+  const { note } = tuning;
   const vad = new loaded.sherpa.Vad({
     sileroVad: { model: loaded.vadModel, threshold: tuning.vadThreshold, minSilenceDuration: tuning.settleMs / 1000, minSpeechDuration: MIN_SPEECH_SECONDS, maxSpeechDuration: MAX_SPEECH_SECONDS, windowSize: WINDOW },
     sampleRate: RATE,
@@ -116,10 +110,12 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     note('error', message);
     input.fail({ ok: false, message, retriable: true });
   };
-  // A decode no longer wanted by its turn, such as a partial of an utterance
-  // that has since ended, is skipped, so the final waits on less.
-  const decode = (samples: Float32Array, unwanted: () => boolean = () => false): Promise<Decoded | null> => {
-    if (loaded.pending > 0) note('queued', `${loaded.pending} decode${loaded.pending === 1 ? '' : 's'} ahead of this one.`);
+  // What the model heard in samples, for the utterance's partial or final;
+  // its text is null when nothing was said. A decode no longer wanted by its
+  // turn, such as a partial of an utterance that has since ended, is skipped,
+  // so the final waits on less.
+  const decode = (samples: Float32Array, utteranceId: string, as: 'partial' | 'final', unwanted: () => boolean = () => false): Promise<{ text: string | null } | null> => {
+    if (loaded.pending > 0) note('queued', `${utteranceId}: its ${as} waits for ${decodes(loaded.pending)} ahead of it.`);
     loaded.pending += 1;
     return loaded.decoding.run(async () => {
       if (closed || unwanted()) return null;
@@ -129,8 +125,10 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       await loaded.recognizer.decodeAsync(stream);
       const text = loaded.recognizer.getResult(stream).text.trim();
       const took = machine.now() - began;
+      const audioMs = ms(samples.length);
       keepingUp = Math.round((2 * took * RATE) / 1000);
-      return { text: nothingSaid(text) ? null : text, ms: took, audioMs: ms(samples.length) };
+      note('decoded', `${utteranceId}, for its ${as}: ${decodedIn(took, audioMs)}.`, { ms: took, audioMs, model: model.title });
+      return { text: nothingSaid(text) ? null : text };
     }).finally(() => {
       loaded.pending -= 1;
     });
@@ -196,14 +194,13 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     void publish({ kind: 'speech-ended', atMs: endMs });
     note('speech-ended', `${utteranceId} ended at ${seconds(endMs)} of audio.`);
     const endedAt = machine.now();
-    track(decode(segment.samples).then(async (decoded) => {
+    track(decode(segment.samples, utteranceId, 'final').then(async (decoded) => {
       if (decoded === null) return;
-      const extra = { ms: decoded.ms, audioMs: decoded.audioMs };
       if (decoded.text === null) {
-        note('final', `${utteranceId}: nothing said; ${decodedIn(decoded)}.`, extra);
+        note('final', `${utteranceId}: nothing said.`);
         return;
       }
-      note('final', `${utteranceId}: ${quoted(decoded.text)}; ${decodedIn(decoded)}.`, extra);
+      note('final', `${utteranceId}: ${quoted(decoded.text)}`);
       if (await publish({ kind: 'final', utteranceId, text: decoded.text, startMs, endMs })) {
         const latency = machine.now() - endedAt;
         note('latency', `${utteranceId}: its final was published ${Math.round(latency)} ms after speech ended.`, { ms: latency });
@@ -223,17 +220,16 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     const { id, from } = current;
     partialRunning = true;
     lastPartial = heard;
-    track(decode(recentFrom(from).slice(), () => settled.has(id)).then(async (decoded) => {
+    track(decode(recentFrom(from).slice(), id, 'partial', () => settled.has(id)).then(async (decoded) => {
       partialRunning = false;
       if (decoded === null) {
         if (!closed) note('skipped', `${id}: its partial was not decoded, as speech ended before its turn.`);
         return;
       }
-      const extra = { ms: decoded.ms, audioMs: decoded.audioMs };
-      if (decoded.text === null) note('partial', `${id}: nothing said yet; ${decodedIn(decoded)}.`, extra);
-      else if (settled.has(id)) note('partial', `${id}: ${quoted(decoded.text)}, not published, as its final came first; ${decodedIn(decoded)}.`, extra);
+      if (decoded.text === null) note('partial', `${id}: nothing said yet.`);
+      else if (settled.has(id)) note('partial', `${id}: ${quoted(decoded.text)}, not published, as speech had ended.`);
       else {
-        note('partial', `${id}: ${quoted(decoded.text)}; ${decodedIn(decoded)}.`, extra);
+        note('partial', `${id}: ${quoted(decoded.text)}`);
         await publish({ kind: 'partial', utteranceId: id, text: decoded.text });
       }
     }, (thrown: unknown) => {
@@ -436,9 +432,9 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
     context.store.watch('settings/', (change) => {
       if (change.key === SETTINGS_KEY) void reading.run(follow);
     }),
-    context.store.watch(activity.key, (change) => {
-      if (change.key === activity.key && change.kind === 'deleted') activity.forget();
-    }),
+    ...Object.values(activity.logs).map((log) => context.store.watch(log.key, (change) => {
+      if (change.key === log.key && change.kind === 'deleted') log.forget();
+    })),
   ];
   void reading.run(follow);
 
@@ -456,12 +452,14 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
         return { ok: false, unavailable: true, message: probed.ready ? `${model.title} is not ready on this worker.` : probed.reason };
       }
       const id = `s${++streams}`;
-      activity.record(id, 'opened', `In ${input.language}, with ${ready.model.title}.`, { model: ready.model.title });
+      const openedAt = machine.now();
+      const note = (kind: Kind, detail: string, extra: Extra = {}): void => activity.record(id, kind, detail, { ...extra, openedAt });
+      note('opened', `In ${input.language}, with ${ready.model.title}.`, { model: ready.model.title });
       try {
-        return live(ready, input, machine, { id, settleMs: settings.settleMs, vadThreshold: settings.vadThreshold, partialEveryMs: () => settings?.partialEveryMs ?? DEFAULTS.partialEveryMs, activity });
+        return live(ready, input, machine, { settleMs: settings.settleMs, vadThreshold: settings.vadThreshold, partialEveryMs: () => settings?.partialEveryMs ?? DEFAULTS.partialEveryMs, note });
       } catch (thrown) {
         const message = `The voice detector did not start: ${messageOf(thrown)}`;
-        activity.record(id, 'error', message);
+        note('error', message);
         return { ok: false, message, retriable: true };
       }
     },

@@ -15,7 +15,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SpeechTranscriberEvent, SpeechTranscriberStream } from '../../application';
-import type { ActivityRecord } from '../src/activity.ts';
+import { type ActivityRecord, type LogName, logKey, LOGS } from '../src/activity.ts';
 import { realMachine } from '../src/machine.ts';
 import { MODELS } from '../src/models.ts';
 import { DEFAULTS, SETTINGS_KEY } from '../src/settings.ts';
@@ -64,8 +64,11 @@ for (;;) {
   last = reason;
   await new Promise((resolve) => { setTimeout(resolve, 1000); });
 }
-const activity = (): ActivityRecord['events'] => (kept.get('activity/try') as ActivityRecord | undefined)?.events ?? [];
-await new Promise((resolve) => { setTimeout(resolve, 300); });
+const logged = (name: LogName): ActivityRecord['events'] => (kept.get(logKey(name, 'try')) as ActivityRecord | undefined)?.events ?? [];
+const activity = (): ActivityRecord['events'] => [...logged('speech'), ...logged('decoding')].sort((a, b) => a.at - b.at);
+// Once this has passed, what was recorded is in the store.
+const written = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 50 + Math.max(...Object.values(LOGS).map((log) => log.writeEveryMs))); });
+await written();
 say(`${title} is ready: ${activity().filter((event) => event.kind === 'ready').at(-1)?.detail ?? ''}`);
 
 // The samples of a 16-bit PCM WAV of one channel, and their rate.
@@ -110,9 +113,9 @@ for (const file of files) {
   const text = finals.map((final) => final.text).join(' ');
   say(`${file}, in ${Date.now() - began} ms of listening: ${events.map((event) => event.kind).join(', ')}`);
   say(`  "${text}"`);
-  await new Promise((resolve) => { setTimeout(resolve, 300); });
+  await written();
   const stream = activity().filter((event) => event.kind === 'opened').at(-1)?.stream;
-  for (const event of activity().filter((each) => each.stream === stream && ['partial', 'final', 'latency', 'queued'].includes(each.kind))) say(`  ${event.kind}: ${event.detail}`);
+  for (const event of activity().filter((each) => each.stream === stream && ['queued', 'decoded', 'partial', 'final', 'latency'].includes(each.kind))) say(`  ${event.kind}: ${event.detail}`);
   const missing = expected.filter((word) => !words(text).includes(word));
   if (finals.length === 0 || missing.length > 0) {
     failed = true;

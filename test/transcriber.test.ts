@@ -47,6 +47,7 @@ async function say(stream: SpeechTranscriberStream, ...parts: [number, number][]
 }
 
 const activityIn = (h: Harness): ActivityRecord | undefined => h.store.values.get('activity/worker-1') as ActivityRecord | undefined;
+const decodingIn = (h: Harness): ActivityRecord | undefined => h.store.values.get('decoding/worker-1') as ActivityRecord | undefined;
 
 test('the model the settings name is downloaded to a directory of its own and loaded from there, in English, with Silero beside it', async () => {
   const h = harness();
@@ -249,7 +250,7 @@ test('a model an earlier version kept beside Silero is taken into its own direct
   await engine.dispose?.();
 });
 
-test('the activity says what a live transcription did, with its timings, and how its audio arrived', async () => {
+test('one log says what happened to what was said, with how long its final took, and the other how its audio arrived and how long each decode took', async () => {
   const h = harness();
   h.sherpa.decodeMs = 30;
   const engine = await ready(h);
@@ -266,18 +267,30 @@ test('the activity says what a live transcription did, with its timings, and how
   await stream.end();
   await engine.dispose?.();
   const record = activityIn(h);
-  assert.ok(record);
-  assert.equal(record.workerId, 'worker-1');
-  assert.equal(record.workerName, 'Laptop');
-  assert.equal(record.model, 'Whisper');
+  const decoding = decodingIn(h);
+  assert.ok(record && decoding);
+  for (const each of [record, decoding]) {
+    assert.equal(each.workerId, 'worker-1');
+    assert.equal(each.workerName, 'Laptop');
+    assert.equal(each.model, 'Whisper');
+  }
   const own = record.events.filter((event) => event.stream === 's1');
   const kinds = own.map((event) => event.kind);
-  for (const kind of ['opened', 'audio', 'speech-started', 'partial', 'speech-ended', 'final', 'latency', 'ended']) assert.ok(kinds.includes(kind), `${kind} in ${kinds.join()}`);
+  assert.deepEqual(kinds.filter((kind) => kind !== 'partial' && kind !== 'queued' && kind !== 'skipped'), ['opened', 'speech-started', 'speech-ended', 'final', 'latency', 'ended'], 'no audio and no decode is among them');
+  assert.ok(kinds.includes('partial'), kinds.join());
   assert.equal(own[0]?.model, 'Whisper');
-  const final = own.find((event) => event.kind === 'final');
+  for (const heard of own.filter((event) => event.kind === 'partial' || event.kind === 'final')) assert.match(heard.detail, /^u1: “heard \d+ ms”(, not published, as speech had ended\.)?$/, 'what was heard, and nothing of its decode');
+  const steady = decoding.events;
+  assert.deepEqual([...new Set(steady.map((event) => `${event.stream} ${event.kind}`))].sort(), ['s1 audio', 's1 decoded']);
+  assert.equal(new Set([...own, ...steady].map((event) => event.openedAt)).size, 1, 'each says when its live transcription opened');
+  const decoded = steady.filter((event) => event.kind === 'decoded');
+  assert.equal(decoded.length, h.sherpa.decoded.length, 'every decode is there');
+  const final = decoded.at(-1);
   assert.ok(final && final.ms !== undefined && final.ms >= 25 && final.audioMs !== undefined && final.audioMs > 1000, JSON.stringify(final));
-  assert.match(final.detail, /^u1: “heard \d+ ms”; \d\.\d\d s of audio in \d+ ms, real-time factor 0\.\d\d\.$/);
-  const audio = own.filter((event) => event.kind === 'audio');
+  assert.match(final.detail, /^u1, for its final: \d\.\d\d s of audio in \d+ ms, real-time factor 0\.\d\d\.$/);
+  assert.equal(final.model, 'Whisper');
+  assert.match(decoded[0]?.detail ?? '', /^u1, for its partial: /);
+  const audio = steady.filter((event) => event.kind === 'audio');
   assert.ok(audio.length >= 2 && audio.length <= 4, `${audio.length} audio events for 2.7 s of audio: ${JSON.stringify(audio)}`);
   assert.ok(audio.slice(0, -1).every((event) => (event.ms ?? 0) >= 1000), JSON.stringify(audio));
   assert.ok(audio.some((event) => /longest wait between pieces was (4[5-9]\d|[5-9]\d\d) ms/.test(event.detail) && (event.audioMs ?? 0) / (event.ms ?? 1) < 0.9), JSON.stringify(audio));
@@ -289,7 +302,7 @@ test('the activity says what a live transcription did, with its timings, and how
   assert.ok(downloading >= 1 && downloading <= 10, `a download's progress is noted in at most ten steps, not ${downloading}`);
 });
 
-test('decodes that wait their turn are noted, a partial whose speech ended before its turn is skipped, and a cleared activity starts again from what comes next', async () => {
+test('decodes that wait their turn are noted, a partial whose speech ended before its turn is skipped, and a cleared log starts again from what comes next while the other keeps what it had', async () => {
   const h = harness();
   h.sherpa.decodeMs = 300;
   const engine = await ready(h);
@@ -298,16 +311,45 @@ test('decodes that wait their turn are noted, a partial whose speech ended befor
   await Promise.all([say(first, [600, 0.5], [800, 0]), say(second, [600, 0.5], [800, 0])]);
   await Promise.all([first.end(), second.end()]);
   await eventually('the activity is written', () => activityIn(h)?.events.filter((event) => event.kind === 'ended').length === 2);
-  assert.ok(activityIn(h)?.events.some((event) => event.kind === 'queued'));
+  const queued = activityIn(h)?.events.filter((event) => event.kind === 'queued') ?? [];
+  assert.ok(queued.length > 0 && queued.every((event) => /^u\d: its (partial|final) waits for (1 decode|\d+ decodes) ahead of it\.$/.test(event.detail)), JSON.stringify(queued));
   const skipped = activityIn(h)?.events.filter((event) => event.kind === 'skipped') ?? [];
   assert.ok(skipped.length > 0 && skipped.every((event) => /^u\d: its partial was not decoded, as speech ended before its turn\.$/.test(event.detail)), JSON.stringify(activityIn(h)?.events.map((event) => `${event.stream} ${event.kind}`)));
   assert.equal(h.sherpa.decoded.length, activityIn(h)?.events.filter((event) => event.kind === 'partial' || event.kind === 'final').length, 'a skipped partial is never decoded');
+  const steady = await eventually('every decode is written', () => {
+    const events = decodingIn(h)?.events ?? [];
+    return events.filter((event) => event.kind === 'decoded').length === h.sherpa.decoded.length && events;
+  });
   await h.store.delete('activity/worker-1');
   const third = await opened(engine, []);
   await third.end();
   await eventually('the activity is written again', () => activityIn(h)?.events.some((event) => event.kind === 'ended'));
   assert.deepEqual([...new Set(activityIn(h)?.events.map((event) => event.stream))], ['s3']);
+  assert.deepEqual(decodingIn(h)?.events.slice(0, steady.length), steady);
+  await h.store.delete('decoding/worker-1');
+  const fourth = await opened(engine, []);
+  await say(fourth, [600, 0.5], [800, 0]);
+  await fourth.end();
   await engine.dispose?.();
+  assert.deepEqual([...new Set(decodingIn(h)?.events.map((event) => event.stream))], ['s4']);
+  assert.deepEqual([...new Set(activityIn(h)?.events.map((event) => event.stream))], ['s3', 's4', ''], 'clearing one leaves the other');
+});
+
+test('a decode that fails ends the stream and shows with what happened to speech, not with the decoding', async () => {
+  const h = harness();
+  h.sherpa.heardAs = () => { throw new Error('the model ran out of memory'); };
+  const engine = await ready(h);
+  await readied(engine);
+  const failures: string[] = [];
+  const stream = await engine.open({ language: 'en-US', publish: async () => ({ ok: true, value: undefined }), fail: (failure) => { failures.push(failure.message); } });
+  assert.ok('write' in stream);
+  await say(stream, [600, 0.5], [800, 0]);
+  await stream.end();
+  await engine.dispose?.();
+  const message = 'Whisper could not transcribe: the model ran out of memory';
+  assert.deepEqual(failures, [message]);
+  assert.deepEqual(activityIn(h)?.events.filter((event) => event.kind === 'error').map((event) => event.detail), [message]);
+  assert.deepEqual(decodingIn(h)?.events.filter((event) => event.kind !== 'audio') ?? [], []);
 });
 
 test('settings that cannot be read leave the defaults in use, saying so, and invalid ones are their defaults', async () => {
