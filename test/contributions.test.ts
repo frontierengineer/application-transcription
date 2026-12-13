@@ -24,9 +24,9 @@ test('the panels and the configuration view declared are registered, and so is t
 });
 
 test('every word the views ask for is translated, and every translation is asked for', () => {
-  const source = ['src/view/activity.ts', 'src/view/settings.ts'].map((file) => readFileSync(join(root, file), 'utf8')).join('\n');
+  const source = ['src/text.ts', 'src/view/activity.ts', 'src/view/settings.ts'].map((file) => readFileSync(join(root, file), 'utf8')).join('\n');
   const tuned = Object.keys(RANGES).flatMap((key) => [`settings.${key}`, `settings.${key}_help`, `info.${key}`]);
-  const asked = new Set([...[...source.matchAll(/'((?:activity|decoding|info|settings)\.[a-z_]+)'/g)].map((match) => match[1]!), ...tuned]);
+  const asked = new Set([...[...source.matchAll(/'((?:activity|decoding|info|settings|toast)\.[a-z_]+)'/g)].map((match) => match[1]!), ...tuned]);
   const known = Object.keys(translations.en ?? {});
   assert.deepEqual([...asked].filter((token) => !known.includes(token)), [], 'asked for and not translated');
   assert.deepEqual(known.filter((token) => !asked.has(token)), [], 'translated and never asked for');

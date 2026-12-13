@@ -39,20 +39,21 @@
     "settings.model": "Model",
     "settings.model_size": "{megabytes} MB to download · {license}",
     "settings.not_read": "The saved settings could not be read, so the defaults show: {message}",
-    "settings.not_saved": "The settings were not saved: {message}",
+    "settings.not_saved": "The settings were not saved.",
     "settings.partialEveryMs": "Partial results at most every (ms)",
     "settings.partialEveryMs_help": "From {min} to {max}; default {default}. A slow worker waits longer on its own.",
     "settings.restore": "Restore defaults",
-    "settings.restored": "The defaults are saved.",
+    "settings.restored": "The default settings are saved. The worker applies them now.",
     "settings.save": "Save",
-    "settings.saved": "Saved. The worker applies them now.",
-    "settings.saved_kept": "Saved, with each value outside its range set to the nearest it allows. The worker applies them now.",
+    "settings.saved": "The settings are saved. The worker applies them now.",
+    "settings.saved_kept": "The settings are saved, with each value outside its range set to the nearest it allows. The worker applies them now.",
     "settings.saving": "Saving.",
     "settings.settleMs": "Pause that settles what was said (ms)",
     "settings.settleMs_help": "From {min} to {max}; default {default}. Shorter answers sooner; longer lets you pause mid-sentence.",
     "settings.threads": "Decoding threads",
     "settings.threads_help": "From {min} to {max}; default {default}, which uses all the worker's cores but one, up to 8.",
     "settings.vadThreshold": "Speech threshold",
-    "settings.vadThreshold_help": "From {min} to {max}; default {default}. Raise it where background noise is taken for speech; lower it if quiet speech is missed."
+    "settings.vadThreshold_help": "From {min} to {max}; default {default}. Raise it where background noise is taken for speech; lower it if quiet speech is missed.",
+    "toast.try_again": "Try again."
   }
 }

@@ -1,7 +1,7 @@
 import type { ConfigurationContext } from '../../../application';
 import { bytesOf, MODELS } from '../models.ts';
 import { DEFAULTS, RANGES, SETTINGS_KEY, type Settings, settingsOf } from '../settings.ts';
-import { text } from '../text.ts';
+import { failedToast, text } from '../text.ts';
 import { ds, h, info } from './dom.ts';
 import { settingsCss } from './styles.ts';
 
@@ -54,16 +54,16 @@ export function mountSettings(context: ConfigurationContext): void {
     return held;
   };
   const save = async (settings: Settings, said: string): Promise<void> => {
-    alert.textContent = '';
     status.textContent = t('settings.saving');
     const written = await context.store.putJson({ key: SETTINGS_KEY, value: settings });
+    status.textContent = '';
     if (!written.ok) {
-      status.textContent = '';
-      alert.textContent = t('settings.not_saved', { message: written.message });
+      void context.toasts.show(failedToast(t, t('settings.not_saved'), written));
       return;
     }
+    alert.textContent = '';
     draw(settings);
-    status.textContent = said;
+    void context.toasts.show({ text: said, tone: 'success', priority: 'low' });
   };
 
   const saveButton = h('button', { type: 'submit', 'data-variant': 'primary', ...info(t('settings.save'), t('info.save')) }, t('settings.save'));
@@ -79,7 +79,6 @@ export function mountSettings(context: ConfigurationContext): void {
   );
   form.addEventListener('input', () => {
     edited = true;
-    status.textContent = '';
   });
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -98,6 +97,7 @@ export function mountSettings(context: ConfigurationContext): void {
       alert.textContent = t('settings.not_read', { message: read.message });
       return;
     }
+    alert.textContent = '';
     if (!edited) draw(settingsOf(read.value));
   };
   draw(DEFAULTS);

@@ -80,7 +80,7 @@ async function open(which: 'configuration' | 'activity' | 'decoding', setup = ''
 async function said(page: Page, state: string): Promise<void> {
   assert.deepEqual(await page.evaluate<string[]>(undescribed), [], `${state}: each control shown that says nothing in data-info`);
   const body = await page.evaluate<string>('document.body.innerText + " " + [...document.querySelectorAll("[data-info]")].map((element) => element.getAttribute("data-info") + element.getAttribute("data-info-title")).join(" ")');
-  assert.doesNotMatch(body, /\b(settings|activity|decoding|info)\.[a-z_]+/i, `${state}: a token shows untranslated`);
+  assert.doesNotMatch(body, /\b(settings|activity|decoding|info|toast)\.[a-z_]+/i, `${state}: a token shows untranslated`);
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -94,6 +94,15 @@ async function eventually(check: () => Promise<boolean>, what: string): Promise<
     await new Promise((resolve) => { setTimeout(resolve, 50); });
   }
   assert.fail(`timed out waiting for ${what}`);
+}
+
+interface Toasted { text: string; tone: string; priority?: string }
+// The toasts asked for since they were last read, once there is one, with
+// nothing said inline of what they tell.
+async function toasted(page: Page): Promise<Toasted[]> {
+  await page.waitForFunction('window.toasts.length > 0');
+  assert.deepEqual(await page.locator('[role="status"], [role="alert"]').allTextContents(), ['', ''], 'what came of it is not said inline');
+  return page.evaluate<Toasted[]>('window.toasts.splice(0)');
 }
 
 const stored = (page: Page) => page.evaluate<unknown>("window.store.values.get('settings/transcription') ?? null");
@@ -115,7 +124,7 @@ test('the configuration view shows each model with its size and use, saves the s
   await page.getByLabel('Speech threshold').fill('2');
   await page.getByLabel(/Partial results at most every/).fill('');
   await page.getByRole('button', { name: 'Save' }).click();
-  await page.getByText(/^Saved, with each value outside its range set to the nearest it allows/).waitFor();
+  assert.deepEqual(await toasted(page), [{ text: 'The settings are saved, with each value outside its range set to the nearest it allows. The worker applies them now.', tone: 'success', priority: 'low' }]);
   assert.deepEqual(await stored(page), { model: 'moonshine-base-en', settleMs: 900, vadThreshold: 0.9, partialEveryMs: 300, threads: 0 });
   assert.equal(await page.getByLabel('Speech threshold').inputValue(), '0.9', 'the form shows what was saved');
   assert.equal(await page.getByLabel(/Partial results at most every/).inputValue(), '300', 'an empty value is its default');
@@ -133,16 +142,27 @@ test('the configuration view shows each model with its size and use, saves the s
 
   await page.evaluate("window.store.failWrites = 'the store is offline'");
   await page.getByRole('button', { name: 'Save' }).click();
-  await page.getByText('The settings were not saved: the store is offline').waitFor();
-  await page.evaluate("window.store.failWrites = ''");
+  assert.deepEqual(await toasted(page), [{ text: 'The settings were not saved. The store is offline. Try again.', tone: 'danger' }], 'one that can be tried again leaves by itself');
+  assert.equal(await page.getByLabel('Decoding threads').inputValue(), '6', 'what was not saved is still there to save');
+  await page.evaluate("window.store.failWrites = 'This installation keeps no more for Transcription'; window.store.refused = true");
+  await page.getByRole('button', { name: 'Save' }).click();
+  assert.deepEqual(await toasted(page), [{ text: 'The settings were not saved. This installation keeps no more for Transcription.', tone: 'danger', priority: 'high' }], 'one where something has to change first stays');
+  await page.evaluate("window.store.failWrites = ''; window.store.refused = false");
+  await page.getByRole('button', { name: 'Save' }).click();
+  assert.deepEqual(await toasted(page), [{ text: 'The settings are saved. The worker applies them now.', tone: 'success', priority: 'low' }]);
 
   await page.getByRole('button', { name: 'Restore defaults' }).click();
-  await page.getByText('The defaults are saved.').waitFor();
+  assert.deepEqual(await toasted(page), [{ text: 'The default settings are saved. The worker applies them now.', tone: 'success', priority: 'low' }]);
   assert.deepEqual(await stored(page), { model: 'whisper-base-en', settleMs: 700, vadThreshold: 0.5, partialEveryMs: 300, threads: 0 });
   assert.equal(await page.getByLabel('Decoding threads').inputValue(), '0');
   assert.equal(await page.getByRole('radio', { name: /Whisper base\.en/ }).isChecked(), true);
-  assert.equal(await page.locator('[role="alert"]').textContent(), '', 'the failure is gone once saving worked');
   await said(page, 'restored');
+
+  await page.evaluate("window.store.failReads = 'the store is offline'; window.store.put('settings/transcription', { threads: 2 })");
+  await page.getByText('The saved settings could not be read, so the defaults show: the store is offline').waitFor();
+  assert.deepEqual(await page.evaluate<unknown[]>('window.toasts'), [], 'settings that cannot be read are said where they show, while it is so');
+  await page.evaluate("window.store.failReads = ''; window.store.put('settings/transcription', { threads: 2 })");
+  await eventually(async () => (await page.locator('[role="alert"]').textContent()) === '' && (await page.getByLabel('Decoding threads').inputValue()) === '2', 'the settings to be read again');
   await page.close();
 });
 
