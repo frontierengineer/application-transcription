@@ -58,12 +58,13 @@ export function mountSettings(context: ConfigurationContext): void {
     const written = await context.store.putJson({ key: SETTINGS_KEY, value: settings });
     status.textContent = '';
     if (!written.ok) {
-      void context.toasts.show(failedToast(t, t('settings.not_saved'), written));
+      // An older Frontier gives no toasts, and the act finishes there all the same.
+      void context.toasts?.show(failedToast(t, t('settings.not_saved'), written));
       return;
     }
     alert.textContent = '';
     draw(settings);
-    void context.toasts.show({ text: said, tone: 'success', priority: 'low' });
+    void context.toasts?.show({ text: said, tone: 'success', priority: 'low' });
   };
 
   const saveButton = h('button', { type: 'submit', 'data-variant': 'primary', ...info(t('settings.save'), t('info.save')) }, t('settings.save'));
