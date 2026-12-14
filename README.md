@@ -10,8 +10,8 @@ repository it is published from.
 
 It offers one Speech Transcriber, **Transcription**, which transcribes English
 as it is spoken with the model chosen on its configuration view, Whisper
-base.en unless another is. A person places it on a worker, and sets it as the
-main one, in the Speech tab of Settings.
+base.en unless another is. A person chooses it, and the worker it runs on, in
+the Speech tab of Settings.
 
 ## Models
 
@@ -29,7 +29,7 @@ fixed revision, its size and its SHA-256 (`MODELS` in `src/models.ts`).
 
 ## What it does
 
-From the moment it is placed on a worker, it gets the chosen model ready
+From the moment it runs on a worker, it gets the chosen model ready
 there, and its readiness in the Speech tab of Settings says how far it has got:
 
 1. **Installs sherpa-onnx**, the runtime that runs the model, at the version
@@ -58,8 +58,8 @@ new one is ready.
 
 ## Settings
 
-The configuration view, on Transcription's detail view, keeps the settings in
-the Application's store at `settings/transcription` as JSON. The worker reads
+The configuration view, opened from Transcription's row in Applications, keeps
+the settings in the Application's store at `settings/transcription` as JSON. The worker reads
 them when it mounts and follows every change from then on, without a
 restart. A value that is missing or not valid is its default, and a number
 outside its range is the nearest it allows (`src/settings.ts`).
