@@ -134,13 +134,17 @@ test('two things said apart are two utterances, silence is nothing, and what Whi
   await say(stream, [600, 0.5], [800, 0], [600, 0.5], [800, 0]);
   await stream.end();
   assert.deepEqual(events.filter((event) => event.kind === 'final').map((event) => (event as { utteranceId: string }).utteranceId), ['u1', 'u2']);
-  const noisy = harness();
-  noisy.sherpa.heardAs = () => ' [Music] ';
-  const heard: SpeechTranscriberEvent[] = [];
-  const third = await opened(await ready(noisy), heard);
-  await say(third, [600, 0.5], [800, 0]);
-  await third.end();
-  assert.deepEqual(heard.map((event) => event.kind), ['speech-started', 'speech-ended']);
+  const heardAs = async (text: string): Promise<string[]> => {
+    const noisy = harness();
+    noisy.sherpa.heardAs = () => text;
+    const heard: SpeechTranscriberEvent[] = [];
+    const third = await opened(await ready(noisy), heard);
+    await say(third, [600, 0.5], [800, 0]);
+    await third.end();
+    return heard.map((event) => (event.kind === 'final' ? event.text : event.kind));
+  };
+  for (const sound of [' [Music] ', '(wind blowing)', '*sigh*', '(beep', '*sigh* (sigh', '♪ la la ♪', ' . ', '']) assert.deepEqual(await heardAs(sound), ['speech-started', 'speech-ended'], sound);
+  for (const words of ['*sigh* All right.', 'Call it (the one with two', '* Fix the test', '42']) assert.deepEqual(await heardAs(words), ['speech-started', words, 'speech-ended'], words);
 });
 
 test('speech has ended once its words are published, and only once when the person speaks again before they are', async () => {

@@ -49,9 +49,13 @@ interface Tuning {
   note: (kind: Kind, detail: string, extra?: Extra) => void;
 }
 
-// What Whisper made of silence or noise it was handed anyway: nothing, or
-// only a bracketed sound such as [Music].
-const nothingSaid = (text: string): boolean => /^[\s\p{P}]*$/u.test(text) || /^[[(][^\])]*[\])]$/.test(text);
+// How Whisper writes a sound that is not speech: [Music], (wind blowing),
+// *sigh* or ♪, and, where it stopped in the middle of one, (beep.
+const MARKED_SOUND = /\[[^\]]*(?:\]|$)|\([^)]*(?:\)|$)|\*(?=\S)[^*]*(?:\*|$)|[♪♫][^♪♫]*(?:[♪♫]|$)/gu;
+
+// What Whisper made of silence or noise it was handed anyway: no words but
+// those of a sound it marked.
+const nothingSaid = (text: string): boolean => !/[\p{L}\p{N}]/u.test(text.replace(MARKED_SOUND, ' '));
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)} s`;
 const decodedIn = (ms: number, audioMs: number): string => `${seconds(audioMs)} of audio in ${Math.round(ms)} ms, real-time factor ${(audioMs > 0 ? ms / audioMs : 0).toFixed(2)}`;
