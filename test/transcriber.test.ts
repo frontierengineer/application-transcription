@@ -356,6 +356,48 @@ test('decodes that wait their turn are noted, a partial whose speech ended befor
   assert.deepEqual([...new Set(activityIn(h)?.events.map((event) => event.stream))], ['s3', 's4', ''], 'clearing one leaves the other');
 });
 
+test('of two people speaking at once, what one has finished saying is decoded before the partial of the other, which is then of all they have said by its turn', async () => {
+  const h = harness();
+  h.machine.cores = 1;
+  h.sherpa.decodeMs = 150;
+  const engine = await ready(h);
+  const yours: SpeechTranscriberEvent[] = [];
+  const first = await opened(engine, []);
+  const second = await opened(engine, yours);
+  // The first's partial is being decoded when the second asks for one, and the first finishes meanwhile.
+  await say(first, [1300, 0.5]);
+  await say(second, [1300, 0.5]);
+  await say(first, [800, 0]);
+  await say(second, [900, 0.5]);
+  await eventually('the second has a partial', () => yours.some(({ kind }) => kind === 'partial'));
+  await Promise.all([first.end(), second.end()]);
+  await engine.dispose?.();
+  const decoded = (decodingIn(h)?.events ?? []).filter(({ kind }) => kind === 'decoded').map(({ stream, detail }) => `${stream} ${/partial|final/.exec(detail)?.[0]}`);
+  assert.deepEqual(decoded.slice(0, 3), ['s1 partial', 's1 final', 's2 partial']);
+  const partial = yours.find((event) => event.kind === 'partial');
+  assert.ok(partial?.kind === 'partial' && Number(/\d+/.exec(partial.text)?.[0]) > 1500, JSON.stringify(partial));
+});
+
+test('two things one person said are published in the order they were said, though the second is decoded first, with no partial of the second before the final of the first', async () => {
+  const h = harness();
+  h.machine.cores = 24;
+  h.sherpa.decodeMs = 5;
+  const engine = await ready(h);
+  const events: SpeechTranscriberEvent[] = [];
+  const stream = await opened(engine, events);
+  h.sherpa.decodeMs = 400;
+  await say(stream, [400, 0.5], [800, 0]);
+  h.sherpa.decodeMs = 5;
+  await say(stream, [1500, 0.5], [800, 0]);
+  await stream.end();
+  await engine.dispose?.();
+  const said = events.filter((event) => event.kind === 'partial' || event.kind === 'final').map((event) => `${event.kind} ${event.utteranceId}`);
+  assert.deepEqual(said.filter((each) => each.startsWith('final')), ['final u1', 'final u2']);
+  assert.equal(said[0], 'final u1', said.join());
+  const decoded = (decodingIn(h)?.events ?? []).filter(({ kind }) => kind === 'decoded').map(({ detail }) => detail.slice(0, 2));
+  assert.equal(decoded[0], 'u2', 'the second was decoded while the first still was');
+});
+
 test('a decode that fails ends the stream and shows with what happened to speech, not with the decoding', async () => {
   const h = harness();
   h.sherpa.heardAs = () => { throw new Error('the model ran out of memory'); };

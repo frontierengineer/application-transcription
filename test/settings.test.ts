@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesOf, DEFAULT_MODEL, MODELS, modelOf } from '../src/models.ts';
-import { DEFAULTS, RANGES, settingsOf, threadsFor } from '../src/settings.ts';
+import { decodesAtOnce, DEFAULTS, RANGES, settingsOf, threadsFor } from '../src/settings.ts';
 
 test('missing settings are the defaults: Whisper base.en, settling after 0.7 s, Silero at 0.5, partials at most every 0.3 s, automatic threads', () => {
   assert.deepEqual(DEFAULTS, { model: 'whisper-base-en', settleMs: 700, vadThreshold: 0.5, partialEveryMs: 300, threads: 0 });
@@ -33,6 +33,10 @@ test('automatic threads are all cores but one, from 1 to 8; a number asked for i
   assert.equal(threadsFor(0, 4), 3);
   assert.equal(threadsFor(0, 24), 8);
   assert.equal(threadsFor(5, 2), 5);
+});
+
+test('as many are decoded at once as the cores beyond the threads allow, and one where there are none', () => {
+  assert.deepEqual([[1, 1], [3, 4], [7, 8], [8, 10], [8, 11], [8, 24], [5, 2], [4, 4]].map(([threads, cores]) => decodesAtOnce(threads ?? 0, cores ?? 0)), [1, 2, 2, 2, 3, 3, 1, 1]);
 });
 
 test('every model is pinned: a Hugging Face URL at a fixed revision, a size and a SHA-256 for each file, and its recipe names only its own files', () => {

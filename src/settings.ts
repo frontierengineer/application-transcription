@@ -50,3 +50,9 @@ export function settingsOf(value: unknown, models: readonly Model[] = MODELS): S
 // The threads decoding takes: as many as asked, or for 0 all cores but one,
 // from 1 to 8.
 export const threadsFor = (threads: number, cores: number): number => (threads > 0 ? threads : Math.max(1, Math.min(8, cores - 1)));
+
+// How many pieces of speech are decoded at once: one, and another for every
+// two cores, or the one, the worker has beyond those threads, up to 3. Two at
+// once on four cores take half as long again as one alone, and a quarter longer
+// where there are more to spare; a fourth gains little.
+export const decodesAtOnce = (threads: number, cores: number): number => Math.min(3, 1 + Math.max(0, Math.ceil((cores - threads) / 2)));

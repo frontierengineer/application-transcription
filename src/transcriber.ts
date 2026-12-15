@@ -7,7 +7,8 @@ import { bytesOf, type Model, MODELS, modelOf, SILERO } from './models.ts';
 import { floatOf } from './pcm.ts';
 import { Preparation, type Prepared, Serial } from './preparing.ts';
 import { type Recognizer, type Sherpa, type SpeechSegment, sherpaOnnx } from './runtime.ts';
-import { DEFAULTS, SETTINGS_KEY, type Settings, settingsOf, threadsFor } from './settings.ts';
+import { decodesAtOnce, DEFAULTS, SETTINGS_KEY, type Settings, settingsOf, threadsFor } from './settings.ts';
+import { type Purpose, Turns } from './turns.ts';
 
 const english = (language: string): boolean => /^en(-|$)/i.test(language);
 
@@ -33,11 +34,11 @@ interface Loaded {
   sherpa: Sherpa;
   recognizer: Recognizer;
   vadModel: string;
-  // The model decodes one piece of speech at a time, for every live
-  // transcription on this worker.
-  decoding: Serial;
-  // Decodes asked for and not yet finished.
-  pending: number;
+  // Whose speech the model decodes next, of every live transcription on this
+  // worker.
+  turns: Turns;
+  // How many of them someone is speaking to now.
+  speaking: number;
 }
 
 // What a live transcription follows of the settings, and where it says what
@@ -81,10 +82,12 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   let utterances = 0;
   let current: { id: string; from: number } | null = null;
   const settled = new Set<string>();
+  const place = loaded.turns.place();
   let partialRunning = false;
   let lastPartial = 0;
-  // A partial comes no more often than twice as long as one takes, so a slow
-  // worker keeps up with what it settles.
+  // A partial comes no more often than twice as long as one takes, and less
+  // often the more people speak than are decoded at once, so a slow worker
+  // keeps up with what it settles.
   let keepingUp = 0;
   let closed = false;
   let windowFrom: number | null = null;
@@ -117,13 +120,15 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   // What the model heard in samples, for the utterance's partial or final;
   // its text is null when nothing was said. A decode no longer wanted by its
   // turn, such as a partial of an utterance that has since ended, is skipped,
-  // so the final waits on less.
-  const decode = (samples: Float32Array, utteranceId: string, as: 'partial' | 'final', unwanted: () => boolean = () => false): Promise<{ text: string | null } | null> => {
-    if (loaded.pending > 0) note('queued', `${utteranceId}: its ${as} waits for ${decodes(loaded.pending)} ahead of it.`);
-    loaded.pending += 1;
-    return loaded.decoding.run(async () => {
+  // so the final waits on less; and a partial is of all there is to hear once
+  // its turn comes.
+  const decode = (heardBy: () => Float32Array, utteranceId: string, as: Purpose, unwanted: () => boolean = () => false): Promise<{ text: string | null } | null> => {
+    const ahead = loaded.turns.ahead(as);
+    if (ahead > 0) note('queued', `${utteranceId}: its ${as} waits for ${decodes(ahead)} ahead of it.`);
+    return loaded.turns.run(place, as, async () => {
       if (closed || unwanted()) return null;
       const began = machine.now();
+      const samples = heardBy();
       const stream = loaded.recognizer.createStream();
       stream.acceptWaveform({ samples, sampleRate: RATE });
       await loaded.recognizer.decodeAsync(stream);
@@ -133,9 +138,13 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       keepingUp = Math.round((2 * took * RATE) / 1000);
       note('decoded', `${utteranceId}, for its ${as}: ${decodedIn(took, audioMs)}.`, { ms: took, audioMs, model: model.title });
       return { text: nothingSaid(text) ? null : text };
-    }).finally(() => {
-      loaded.pending -= 1;
     });
+  };
+
+  // What is being said now, or null once it has ended.
+  const speak = (next: { id: string; from: number } | null): void => {
+    loaded.speaking += (next === null ? 0 : 1) - (current === null ? 0 : 1);
+    current = next;
   };
 
   const remember = (samples: Float32Array): void => {
@@ -187,6 +196,8 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   // What is said over a reply pauses it, and 'speech-ended' with no words before it plays the reply on: so it goes
   // once every final has, and not while the person is speaking again.
   let finals = 0;
+  // Two finals may be decoded at once, the later ending first, yet are published in the order they were said.
+  let settling: Promise<void> = Promise.resolve();
   let spokeUntil = 0;
   const spoken = (): void => {
     if (finals === 0 && current === null) void publish({ kind: 'speech-ended', atMs: spokeUntil });
@@ -200,13 +211,15 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       started(id, startMs);
     }
     const utteranceId = id;
-    current = null;
+    speak(null);
     settled.add(utteranceId);
     spokeUntil = endMs;
     note('speech-ended', `${utteranceId} ended at ${seconds(endMs)} of audio.`);
     const endedAt = machine.now();
     finals += 1;
-    track(decode(segment.samples, utteranceId, 'final').then(async (decoded) => {
+    const before = settling;
+    settling = decode(() => segment.samples, utteranceId, 'final').then(async (decoded) => {
+      await before;
       finals -= 1;
       if (decoded === null) return;
       if (decoded.text === null) {
@@ -221,7 +234,8 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
         const latency = machine.now() - endedAt;
         note('latency', `${utteranceId}: its final was published ${Math.round(latency)} ms after speech ended.`, { ms: latency });
       }
-    }, fail));
+    }).catch(fail);
+    track(settling);
   };
   const drain = (): void => {
     while (!vad.isEmpty()) {
@@ -231,12 +245,15 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     }
   };
   const partial = (): void => {
-    const every = Math.max(Math.round((tuning.partialEveryMs() * RATE) / 1000), keepingUp);
-    if (current === null || partialRunning || closed || heard - current.from < FIRST_PARTIAL || heard - Math.max(current.from, lastPartial) < every) return;
+    const every = Math.max(Math.round((tuning.partialEveryMs() * RATE) / 1000), keepingUp * Math.max(1, loaded.speaking / loaded.turns.partialsAtOnce));
+    if (current === null || partialRunning || closed || finals > 0 || heard - current.from < FIRST_PARTIAL || heard - Math.max(current.from, lastPartial) < every) return;
     const { id, from } = current;
     partialRunning = true;
     lastPartial = heard;
-    track(decode(recentFrom(from).slice(), id, 'partial', () => settled.has(id)).then(async (decoded) => {
+    track(decode(() => {
+      lastPartial = heard;
+      return recentFrom(from).slice();
+    }, id, 'partial', () => settled.has(id)).then(async (decoded) => {
       partialRunning = false;
       if (decoded === null) {
         if (!closed) note('skipped', `${id}: its partial was not decoded, as speech ended before its turn.`);
@@ -259,7 +276,7 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       drain();
       if (current !== null) {
         const { id } = current;
-        current = null;
+        speak(null);
         spokeUntil = ms(heard);
         note('speech-ended', `${id} ended at ${seconds(ms(heard))} of audio, as the stream settled.`);
         spoken();
@@ -286,8 +303,9 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
           vad.acceptWaveform(joined.slice(at, at + WINDOW));
           heard += WINDOW;
           if (current === null && vad.isDetected()) {
-            current = { id: `u${++utterances}`, from: Math.max(0, heard - LAG) };
-            started(current.id, ms(current.from));
+            const from = Math.max(0, heard - LAG);
+            speak({ id: `u${++utterances}`, from });
+            started(`u${utterances}`, ms(from));
           }
           drain();
         }
@@ -307,11 +325,13 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     async end() {
       noteArrival(machine.now());
       await settleAll();
+      speak(null);
       note('ended', closed ? 'The stream ended after an event was refused or decoding failed.' : `No more audio came: ${seconds(ms(heard))} heard in all.`);
     },
     async cancel() {
       const ended = closed;
       closed = true;
+      speak(null);
       noteArrival(machine.now());
       while (work.size > 0) await Promise.all([...work]);
       recent = [];
@@ -404,7 +424,7 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
     const freed = await removeAllBut(placed, [model.id, silero.name], signal);
     if (freed.removed.length > 0) activity.record('', 'freed', `Removed ${freed.removed.join(', ')} from this worker: ${megabytes(freed.bytes)} MB.`);
     for (const failed of freed.failed) activity.record('', 'error', `Could not remove ${failed}.`);
-    return { ok: true, value: { model, sherpa: runtime.sherpa, recognizer, vadModel: join(placed, silero.name), decoding: new Serial(), pending: 0 } };
+    return { ok: true, value: { model, sherpa: runtime.sherpa, recognizer, vadModel: join(placed, silero.name), turns: new Turns(decodesAtOnce(threads, machine.cores)), speaking: 0 } };
   };
 
   const prepare = (next: Settings): void => {

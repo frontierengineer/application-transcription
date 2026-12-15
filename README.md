@@ -70,7 +70,7 @@ outside its range is the nearest it allows (`src/settings.ts`).
 | `settleMs` | 700 | 200 to 3000 | The pause that settles what was said into its final text. |
 | `vadThreshold` | 0.5 | 0.1 to 0.9 | How sure Silero must be that it hears speech. Raise it where noise is taken for speech. |
 | `partialEveryMs` | 300 | 100 to 5000 | The least time between two partial decodes of one utterance. |
-| `threads` | 0 | 0 to 32 | The threads decoding uses; 0 is all the worker's cores but one, up to 8. Another number loads the model again. |
+| `threads` | 0 | 0 to 32 | The threads decoding uses; 0 is all the worker's cores but one, up to 8. Each further piece of speech decoded at the same time takes about one core more. Another number loads the model again. |
 
 `settleMs` and `vadThreshold` apply from the next live transcription,
 `partialEveryMs` at once.
@@ -86,10 +86,17 @@ as the last decode took, so a slow worker keeps up. A pause of `settleMs`
 settles the utterance: its `final`, then `speech-ended`, which waits while the
 person is already speaking again, so a reply spoken over never plays on before
 the words over it are known. It does not judge turns, so an application
-decides when the person has finished. The model decodes one piece of speech
-at a time for every live transcription on the worker; a partial whose
-utterance ended before its turn is skipped, so the final waits on less. Its
-finals carry no word timings.
+decides when the person has finished. Its finals carry no word timings.
+
+One engine hears everyone who speaks to the worker, each on a surface of their
+own. Finals are decoded before partials, the one that ended first before the
+others, since an application waits for a final; partials take turns, so nobody
+holds up the rest (`src/turns.ts`). Where the worker has cores beyond `threads`
+it decodes two or three pieces of speech at once, with room kept for a final
+(`decodesAtOnce` in `src/settings.ts`). Each person's finals are published in
+the order they were said. A partial is of everything heard by its turn, comes
+less often the more people speak, and is skipped when its utterance ended
+first.
 
 It hears English alone; another language is refused.
 
