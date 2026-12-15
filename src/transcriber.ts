@@ -20,6 +20,9 @@ const MIN_SPEECH_SECONDS = 0.25;
 const LAG = MIN_SPEECH_SECONDS * RATE + WINDOW;
 const MAX_SPEECH_SECONDS = 20;
 const KEPT = 30 * RATE;
+// It may mark a quiet beginning late, and the first words would be lost, so a
+// final is decoded with this much of what came before it, up to the last one.
+const BEFORE = 0.4 * RATE;
 // A partial waits for a second of the utterance: of less, a model mostly
 // makes up a word, and the decode holds up the next.
 const FIRST_PARTIAL = RATE;
@@ -156,14 +159,14 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       recentLength -= dropped?.length ?? 0;
     }
   };
-  const recentFrom = (from: number): Float32Array => {
+  const recentFrom = (from: number, to = recentStart + recentLength): Float32Array => {
     const joined = new Float32Array(recentLength);
     let at = 0;
     for (const piece of recent) {
       joined.set(piece, at);
       at += piece.length;
     }
-    return joined.subarray(Math.max(0, from - recentStart));
+    return joined.subarray(Math.max(0, from - recentStart), Math.max(0, to - recentStart));
   };
 
   // How much audio arrived for each second of wall time, and the longest
@@ -199,12 +202,17 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   // Two finals may be decoded at once, the later ending first, yet are published in the order they were said.
   let settling: Promise<void> = Promise.resolve();
   let spokeUntil = 0;
+  let settledTo = 0;
   const spoken = (): void => {
     if (finals === 0 && current === null) void publish({ kind: 'speech-ended', atMs: spokeUntil });
   };
   const settle = (segment: SpeechSegment): void => {
+    const end = segment.start + segment.samples.length;
     const startMs = ms(segment.start);
-    const endMs = ms(segment.start + segment.samples.length);
+    const endMs = ms(end);
+    const from = Math.max(settledTo, segment.start - BEFORE);
+    const samples = from < recentStart ? segment.samples : recentFrom(from, end).slice();
+    settledTo = end;
     let id = current?.id;
     if (id === undefined) {
       id = `u${++utterances}`;
@@ -218,7 +226,7 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     const endedAt = machine.now();
     finals += 1;
     const before = settling;
-    settling = decode(() => segment.samples, utteranceId, 'final').then(async (decoded) => {
+    settling = decode(() => samples, utteranceId, 'final').then(async (decoded) => {
       await before;
       finals -= 1;
       if (decoded === null) return;

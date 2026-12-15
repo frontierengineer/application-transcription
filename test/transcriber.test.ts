@@ -104,9 +104,23 @@ test('what is said is published as it is heard: speech-started, a partial, its f
   const final = events.find((event) => event.kind === 'final') as Extract<SpeechTranscriberEvent, { kind: 'final' }>;
   assert.equal(final.utteranceId, 'u1');
   assert.ok(final.startMs >= 950 && final.startMs <= 1050 && final.endMs >= 2950 && final.endMs <= 3050, JSON.stringify(final));
-  assert.equal(final.text, `heard ${final.endMs - final.startMs} ms`);
+  assert.equal(final.text, `heard ${final.endMs - final.startMs + 400} ms`, 'with the 0.4 s before it');
   assert.equal((events.find((event) => event.kind === 'partial') as { utteranceId: string }).utteranceId, 'u1');
   assert.ok((h.sherpa.decoded[0] ?? 0) >= 16000, `the first partial decodes a second of the utterance, not ${h.sherpa.decoded[0]} samples`);
+});
+
+test('a final is of what was said and the 0.4 s before it, though never of what the final before it held', async () => {
+  const h = harness();
+  const events: SpeechTranscriberEvent[] = [];
+  const stream = await opened(await ready(h), events);
+  await say(stream, [200, 0], [1000, 0.5], [600, 0], [1000, 0.5], [800, 0]);
+  await stream.end();
+  const finals = events.filter((event) => event.kind === 'final');
+  const [first, second] = finals;
+  assert.ok(first && second && finals.length === 2, JSON.stringify(events));
+  const lengthOf = (final: typeof first): number => Number(/\d+/.exec(final.text)?.[0]);
+  assert.ok(Math.abs(lengthOf(first) - first.endMs) <= 1, `all there was before it, ${first.endMs} ms, not ${first.text}`);
+  assert.equal(lengthOf(second), second.endMs - second.startMs + Math.min(400, second.startMs - first.endMs));
 });
 
 test('partials come no more often than the settings say', async () => {
