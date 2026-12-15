@@ -380,7 +380,7 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
         end({ kind: 'ended' });
         return null;
       }
-      note('phrase-waiting', `Waiting for ${phrases.map(quoted).join(' or ')}, and transcribing nothing until it is heard.`);
+      if (asleep === mine) note('phrase-waiting', `Waiting for ${phrases.map(quoted).join(' or ')}, and transcribing nothing until it is heard.`);
       return {
         ended,
         stop: () => {

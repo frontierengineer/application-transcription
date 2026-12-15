@@ -34,6 +34,11 @@ export const MOST_PHRASES = 8;
 const LONGEST_PHRASE = 60;
 // Fewer pieces than these, as of "hey", are in too much of what people say.
 const FEWEST_PIECES = 3;
+// How sure the model must be of a phrase of one word, however willing it is told
+// to be: in ten hours of a home with its television on, "computer" was heard
+// eleven times by mistake without this and three with it, and seven phrases of
+// two words or more never.
+const ONE_WORD = 0.4;
 // How many spotters are kept loaded, each for a set of phrases.
 const KEPT = 3;
 
@@ -105,7 +110,7 @@ export class PhraseModel {
       // sherpa-onnx ends the whole process at a piece it does not know.
       if (cut === null || !cut.every((piece) => this.vocabulary?.tokens.has(piece))) return { ok: false, phrase: true, reason: `“${phrase}” has sounds the keyword model does not know` };
       if (cut.length < FEWEST_PIECES) return { ok: false, phrase: true, reason: `“${phrase}” is too short to tell from other talk: use two words or more` };
-      lines.push(`${cut.join(' ')} @${phrase.replaceAll(' ', '_')}`);
+      lines.push(`${cut.join(' ')} #${phrase.includes(' ') ? threshold : Math.max(threshold, ONE_WORD)} @${phrase.replaceAll(' ', '_')}`);
     }
     await mkdir(this.placed, { recursive: true });
     const list = join(this.placed, 'keywords.txt');

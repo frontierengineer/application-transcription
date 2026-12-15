@@ -129,11 +129,12 @@ test('the keyword model is downloaded once, when a phrase is first waited for, a
   assert.equal(config.modelConfig.transducer.encoder, join(h.directories.placed, 'phrases', 'encoder.onnx'));
   assert.equal(config.modelConfig.numThreads, 1);
   assert.equal(config.keywordsThreshold, 0.1);
-  assert.equal(readFileSync(config.keywordsFile, 'utf8'), '▁HEY ▁FR ON T I ER @hey_frontier\n▁GO ▁FR ON T I ER @go_frontier\n');
+  assert.equal(readFileSync(config.keywordsFile, 'utf8'), '▁HEY ▁FR ON T I ER #0.1 @hey_frontier\n▁GO ▁FR ON T I ER #0.1 @go_frontier\n');
   assert.equal(h.fetched.length, 5);
   assert.equal(notes.length, 1);
-  assert.ok((await model.spotter(h.sherpa, ['hey frontier'], 0.2)).ok);
-  assert.equal(h.sherpa.spotterConfigs.length, 2, 'another sensitivity, another spotter');
+  assert.ok((await model.spotter(h.sherpa, ['frontier', 'hey frontier'], 0.2)).ok);
+  assert.equal(readFileSync(config.keywordsFile, 'utf8'), '▁FR ON T I ER #0.4 @frontier\n▁HEY ▁FR ON T I ER #0.2 @hey_frontier\n', 'one word alone must be heard more surely');
+  assert.equal(h.sherpa.spotterConfigs.length, 2, 'other phrases or another sensitivity, another spotter');
   assert.equal(h.fetched.length, 5);
 });
 
