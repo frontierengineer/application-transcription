@@ -37,10 +37,30 @@ export interface Vad {
   front(enableExternalBuffer?: boolean): SpeechSegment;
   pop(): void;
   flush(): void;
+  reset(): void;
+}
+
+export interface KeywordStream {
+  acceptWaveform(waveform: Waveform): void;
+}
+
+// What the keyword model heard: the phrase, '' while none, and when each piece
+// of it was, in seconds since the stream began.
+export interface KeywordResult {
+  keyword: string;
+  timestamps: readonly number[];
+}
+
+export interface KeywordSpotter {
+  createStream(): KeywordStream;
+  isReady(stream: KeywordStream): boolean;
+  decode(stream: KeywordStream): void;
+  getResult(stream: KeywordStream): KeywordResult;
 }
 
 // What of sherpa-onnx-node the engines use.
 export interface Sherpa {
+  KeywordSpotter: new (config: object) => KeywordSpotter;
   OfflineRecognizer: { createAsync(config: object): Promise<Recognizer> };
   Vad: new (config: object, bufferSizeInSeconds: number) => Vad;
 }

@@ -5,8 +5,10 @@ import { adopt, fetchAll, fetchFile, megabytes, present, type Remote, removeAllB
 import { type Machine, messageOf } from './machine.ts';
 import { bytesOf, type Model, MODELS, modelOf, SILERO } from './models.ts';
 import { floatOf } from './pcm.ts';
+import { type Heard, PhraseListener } from './phrases/listener.ts';
+import { PHRASE_FILES, type PhraseFiles, PhraseModel, PHRASES_DIRECTORY } from './phrases/model.ts';
 import { Preparation, type Prepared, Serial } from './preparing.ts';
-import { type Recognizer, type Sherpa, type SpeechSegment, sherpaOnnx } from './runtime.ts';
+import { type KeywordSpotter, type Recognizer, type Sherpa, type SpeechSegment, sherpaOnnx } from './runtime.ts';
 import { decodesAtOnce, DEFAULTS, SETTINGS_KEY, type Settings, settingsOf, threadsFor } from './settings.ts';
 import { type Purpose, Turns } from './turns.ts';
 
@@ -31,6 +33,33 @@ const FIRST_PARTIAL = RATE;
 const AUDIO_EVERY_MS = 1000;
 const DOWNLOAD_STEPS = 10;
 const SETTLING = 'Reading the settings of Transcription.';
+
+// How sure Silero must be, while a phrase is waited for, that it hears a
+// voice, and how much of one: less than for what is transcribed, as a phrase
+// missed is worse than the keyword model hearing a door.
+const PHRASE_VOICE = { threshold: 0.2, minSpeechDuration: 0.05, minSilenceDuration: 0.5 };
+// What is said in one breath with a phrase is transcribed from this long after
+// its last piece: from sooner, the piece itself is heard as a sound, and from
+// later the next word is lost.
+const PHRASE_END = 0.05 * RATE;
+
+// What ends a wait for a phrase: the phrase was heard, or the live
+// transcription ended first.
+export type Waited = { kind: 'heard'; phrase: string; atMs: number } | { kind: 'ended' };
+
+export interface PhraseWait {
+  ended: Promise<Waited>;
+  // Waits no more, and transcribes nothing either, until the next wait.
+  stop(): void;
+}
+
+// A live transcription that can wait for a phrase.
+export interface PhraseStream extends SpeechTranscriberStream {
+  // Answers once it has settled what was said before and is waiting: it
+  // transcribes and publishes nothing until one of phrases is heard, and then
+  // what is said after it. Null once it has ended.
+  waitFor(phrases: readonly string[], spotter: KeywordSpotter): Promise<PhraseWait | null>;
+}
 
 interface Loaded {
   model: Model;
@@ -67,7 +96,7 @@ const decodes = (count: number): string => `${count} decode${count === 1 ? '' : 
 const quoted = (text: string): string => `“${text}”`;
 const threadsSaid = (threads: number): string => `${threads} thread${threads === 1 ? '' : 's'}`;
 
-function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machine, tuning: Tuning): SpeechTranscriberStream {
+function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machine, tuning: Tuning): PhraseStream {
   const { model } = loaded;
   const { note } = tuning;
   const vad = new loaded.sherpa.Vad({
@@ -99,7 +128,14 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   let longestGap = 0;
   const events = new Serial();
   const work = new Set<Promise<void>>();
+  // Set while it waits for a phrase, or was told to wait no more: what comes
+  // in goes to its listener alone. skipped is how much did, which the voice
+  // detector has never counted.
+  let asleep: { listener: PhraseListener | null; end: (waited: Waited) => void } | null = null;
+  let skipped = 0;
   const ms = (samples: number): number => Math.round((samples * 1000) / RATE);
+  // When in the stream's audio a sample the voice detector counted was.
+  const at = (sample: number): number => ms(sample + skipped);
 
   const track = (promise: Promise<void>): void => {
     work.add(promise);
@@ -208,8 +244,8 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   };
   const settle = (segment: SpeechSegment): void => {
     const end = segment.start + segment.samples.length;
-    const startMs = ms(segment.start);
-    const endMs = ms(end);
+    const startMs = at(segment.start);
+    const endMs = at(end);
     const from = Math.max(settledTo, segment.start - BEFORE);
     const samples = from < recentStart ? segment.samples : recentFrom(from, end).slice();
     settledTo = end;
@@ -285,8 +321,8 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       if (current !== null) {
         const { id } = current;
         speak(null);
-        spokeUntil = ms(heard);
-        note('speech-ended', `${id} ended at ${seconds(ms(heard))} of audio, as the stream settled.`);
+        spokeUntil = at(heard);
+        note('speech-ended', `${id} ended at ${seconds(at(heard))} of audio, as the stream settled.`);
         spoken();
       }
     }
@@ -294,26 +330,85 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     await events.idle();
   };
 
+  // Hears samples while it waits, and answers what is left to transcribe of
+  // them once the phrase is heard.
+  const listen = (samples: Float32Array): Float32Array | null => {
+    if (asleep === null) return samples;
+    skipped += samples.length;
+    const found: Heard | null = asleep.listener?.hear(samples) ?? null;
+    if (found === null) return null;
+    const after = found.after.slice(PHRASE_END);
+    skipped -= after.length;
+    const atMs = at(heard);
+    note('phrase-heard', `${quoted(found.phrase)}, said by ${seconds(atMs)} of audio.`);
+    const { end } = asleep;
+    asleep = null;
+    // Nothing said before the phrase is decoded with what comes after it.
+    settledTo = heard;
+    end({ kind: 'heard', phrase: found.phrase, atMs });
+    return after;
+  };
+  const wake = (): void => {
+    asleep?.end({ kind: 'ended' });
+    asleep = null;
+  };
+
   return {
     sampleRate: RATE,
     judgesTurns: false,
+    async waitFor(phrases, spotter) {
+      if (closed) return null;
+      wake();
+      let end: (waited: Waited) => void = () => undefined;
+      const ended = new Promise<Waited>((resolve) => { end = resolve; });
+      const listener = new PhraseListener(new loaded.sherpa.Vad({
+        sileroVad: { model: loaded.vadModel, ...PHRASE_VOICE, maxSpeechDuration: MAX_SPEECH_SECONDS, windowSize: WINDOW },
+        sampleRate: RATE,
+        numThreads: 1,
+        provider: 'cpu',
+        debug: false,
+      }, 60), spotter);
+      const mine = { listener: listener as PhraseListener | null, end };
+      const settling = settleAll();
+      asleep = mine;
+      skipped += waiting.length;
+      waiting = new Float32Array(0);
+      windowFrom = null;
+      lastChunkAt = null;
+      await settling;
+      if (closed) {
+        end({ kind: 'ended' });
+        return null;
+      }
+      note('phrase-waiting', `Waiting for ${phrases.map(quoted).join(' or ')}, and transcribing nothing until it is heard.`);
+      return {
+        ended,
+        stop: () => {
+          if (asleep !== mine || mine.listener === null) return;
+          mine.listener = null;
+          note('phrase-stopped', 'Nobody waits for the phrase any more.');
+          end({ kind: 'ended' });
+        },
+      };
+    },
     async write(audio) {
       if (closed) return;
-      const samples = floatOf(audio);
+      const samples = listen(floatOf(audio));
+      if (samples === null) return;
       arrived(samples.length);
       remember(samples);
       const joined = new Float32Array(waiting.length + samples.length);
       joined.set(waiting);
       joined.set(samples, waiting.length);
-      let at = 0;
+      let to = 0;
       try {
-        for (; joined.length - at >= WINDOW; at += WINDOW) {
-          vad.acceptWaveform(joined.slice(at, at + WINDOW));
+        for (; joined.length - to >= WINDOW; to += WINDOW) {
+          vad.acceptWaveform(joined.slice(to, to + WINDOW));
           heard += WINDOW;
           if (current === null && vad.isDetected()) {
             const from = Math.max(0, heard - LAG);
             speak({ id: `u${++utterances}`, from });
-            started(`u${utterances}`, ms(from));
+            started(`u${utterances}`, at(from));
           }
           drain();
         }
@@ -322,7 +417,7 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
         note('error', message);
         return { ok: false, message, retriable: true };
       }
-      waiting = joined.slice(at);
+      waiting = joined.slice(to);
       partial();
       return undefined;
     },
@@ -331,19 +426,21 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       await settleAll();
     },
     async end() {
+      wake();
       noteArrival(machine.now());
       await settleAll();
       speak(null);
-      note('ended', closed ? 'The stream ended after an event was refused or decoding failed.' : `No more audio came: ${seconds(ms(heard))} heard in all.`);
+      note('ended', closed ? 'The stream ended after an event was refused or decoding failed.' : `No more audio came: ${seconds(at(heard))} heard in all.`);
     },
     async cancel() {
       const ended = closed;
       closed = true;
+      wake();
       speak(null);
       noteArrival(machine.now());
       while (work.size > 0) await Promise.all([...work]);
       recent = [];
-      note('cancelled', ended ? 'Cancelled once the stream had ended.' : `Cancelled after ${seconds(ms(heard))} of audio.`);
+      note('cancelled', ended ? 'Cancelled once the stream had ended.' : `Cancelled after ${seconds(at(heard))} of audio.`);
     },
   };
 }
@@ -429,7 +526,7 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
     }
     if (signal.aborted) return unwanted;
     activity.record('', 'ready', `${model.title} is ready: loaded in ${seconds(machine.now() - loadingFrom)}, ${seconds(machine.now() - began)} in all.`, { ms: machine.now() - began });
-    const freed = await removeAllBut(placed, [model.id, silero.name], signal);
+    const freed = await removeAllBut(placed, [model.id, silero.name, PHRASES_DIRECTORY], signal);
     if (freed.removed.length > 0) activity.record('', 'freed', `Removed ${freed.removed.join(', ')} from this worker: ${megabytes(freed.bytes)} MB.`);
     for (const failed of freed.failed) activity.record('', 'error', `Could not remove ${failed}.`);
     return { ok: true, value: { model, sherpa: runtime.sherpa, recognizer, vadModel: join(placed, silero.name), turns: new Turns(decodesAtOnce(threads, machine.cores)), speaking: 0 } };

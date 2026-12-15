@@ -6,8 +6,9 @@ import type { SpeechTranscriberEvent, SpeechTranscriberImplementation, SpeechTra
 import type { ActivityRecord } from '../src/activity.ts';
 import { MODELS } from '../src/models.ts';
 import { SETTINGS_KEY } from '../src/settings.ts';
-import { transcriber } from '../src/transcriber.ts';
-import { contextOf, eventually, FAKE_SILERO, fakeModel, harness, type Harness, pcm } from './harness.ts';
+import { PhraseModel } from '../src/phrases/model.ts';
+import { type PhraseStream, transcriber, type Waited } from '../src/transcriber.ts';
+import { contextOf, eventually, FAKE_SILERO, fakeModel, fakePhraseFiles, harness, type Harness, pcm, PHRASE, PIECES } from './harness.ts';
 
 const WHISPER = fakeModel('whisper', 'Whisper');
 const OTHER = fakeModel('other', 'Other model');
@@ -443,4 +444,81 @@ test('settings that cannot be read leave the defaults in use, saying so, and inv
   await opened(engine, []);
   assert.equal((h.sherpa.vadConfigs.at(-1) as { sileroVad: { minSilenceDuration: number } }).sileroVad.minSilenceDuration, 0.7);
   await engine.dispose?.();
+});
+
+async function phraseStream(h: Harness, events: SpeechTranscriberEvent[]): Promise<{ engine: SpeechTranscriberImplementation; stream: PhraseStream; wait: () => ReturnType<PhraseStream['waitFor']> }> {
+  const engine = await ready(h);
+  const stream = (await opened(engine, events)) as PhraseStream;
+  const { files, served: phraseFiles } = fakePhraseFiles(PIECES);
+  for (const { remote, bytes } of phraseFiles) h.served.set(remote.url, bytes);
+  const spotted = await new PhraseModel(h.machine, h.directories.placed, () => undefined, files).spotter(h.sherpa, ['hey frontier'], 0.1);
+  assert.ok(spotted.ok);
+  return { engine, stream, wait: () => stream.waitFor(['hey frontier'], spotted.spotter) };
+}
+
+test('while it waits for a phrase nothing is decoded, published or noted, and then what is said after it is transcribed, timed in the stream\'s audio', async () => {
+  const h = harness();
+  const events: SpeechTranscriberEvent[] = [];
+  const { engine, stream, wait } = await phraseStream(h, events);
+  const waiting = await wait();
+  assert.ok(waiting);
+  let waited: Waited | null = null;
+  void waiting.ended.then((ended) => { waited = ended; });
+  await say(stream, [1500, 0], [3000, 0.5], [2000, 0]);
+  assert.deepEqual([events, h.sherpa.decoded, waited], [[], [], null]);
+  await say(stream, [600, PHRASE], [1500, 0.5], [1200, 0]);
+  await stream.end();
+  assert.equal((waited as Waited | null)?.kind, 'heard');
+  const { phrase, atMs } = waited as unknown as { phrase: string; atMs: number };
+  assert.equal(phrase, 'hey frontier');
+  assert.ok(Math.abs(atMs - 7150) <= 70, `heard by ${atMs}`);
+  const finals = events.filter((event) => event.kind === 'final');
+  assert.equal(finals.length, 1, JSON.stringify(events));
+  const [final] = finals;
+  assert.ok(final && Math.abs(final.endMs - 8600) <= 80, `said until 8.6 s, not ${final?.endMs}`);
+  assert.ok(final.startMs >= atMs, 'of nothing before the phrase was over');
+  const ms = Number(/\d+/.exec(final.text)?.[0]);
+  assert.ok(ms <= final.endMs - atMs + 5, `${ms} ms were decoded, the phrase not among them`);
+  await engine.dispose?.();
+  const kinds = [activityIn(h), decodingIn(h)].flatMap((record) => record?.events ?? []).filter((event) => event.stream === 's1').sort((a, b) => a.at - b.at).map((event) => event.kind);
+  assert.deepEqual(kinds.slice(0, kinds.indexOf('phrase-heard') + 1), ['opened', 'phrase-waiting', 'phrase-heard']);
+});
+
+test('a wait settles what was being said first, and one that is over for any reason but the phrase leaves the stream hearing nothing', async () => {
+  const h = harness();
+  const events: SpeechTranscriberEvent[] = [];
+  const { engine, stream, wait } = await phraseStream(h, events);
+  await say(stream, [500, 0], [1500, 0.5]);
+  const first = await wait();
+  assert.ok(first);
+  assert.deepEqual(events.filter((event) => event.kind !== 'partial').map((event) => event.kind), ['speech-started', 'final', 'speech-ended'], 'settled by the time it waits');
+  const before = events.length;
+  const second = await wait();
+  assert.ok(second);
+  assert.deepEqual(await first.ended, { kind: 'ended' }, 'a newer wait takes over');
+  first.stop();
+  await say(stream, [500, 0], [600, PHRASE], [300, 0]);
+  assert.equal((await second.ended).kind, 'heard');
+  second.stop();
+  await say(stream, [300, 0], [1000, 0.5], [1000, 0]);
+  await stream.flush();
+  assert.equal(events.slice(before).filter((event) => event.kind === 'final').length, 1);
+  const third = await wait();
+  assert.ok(third);
+  const after = events.length;
+  third.stop();
+  assert.deepEqual(await third.ended, { kind: 'ended' });
+  await say(stream, [500, 0], [600, PHRASE], [1500, 0.5], [1000, 0]);
+  await stream.flush();
+  assert.equal(events.length, after, 'nobody waits, so nobody is transcribed');
+  const fourth = await wait();
+  assert.ok(fourth);
+  await stream.end();
+  assert.deepEqual(await fourth.ended, { kind: 'ended' });
+  const last = (await opened(engine, [])) as PhraseStream;
+  await last.cancel();
+  const { files } = fakePhraseFiles(PIECES);
+  const spotted = await new PhraseModel(h.machine, h.directories.placed, () => undefined, files).spotter(h.sherpa, ['hey frontier'], 0.1);
+  assert.ok(spotted.ok);
+  assert.equal(await last.waitFor(['hey frontier'], spotted.spotter), null);
 });
