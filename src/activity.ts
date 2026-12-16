@@ -37,6 +37,7 @@ export const KINDS = {
   flush: 'speech',
   'phrase-waiting': 'speech',
   'phrase-heard': 'speech',
+  'phrase-elsewhere': 'speech',
   'phrase-stopped': 'speech',
   ended: 'speech',
   cancelled: 'speech',

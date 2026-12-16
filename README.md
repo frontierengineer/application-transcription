@@ -155,6 +155,9 @@ async function listen(context: PanelContext, act: (said: string) => void, show: 
   training for them. Two words or more are told apart from other talk far
   better than one.
 - The microphone belongs to the surface, and each surface waits for itself.
+  When several that wait for the same phrase hear it said, the one nearest to
+  the person wakes and the others wait on. It then wakes half a second later;
+  where no other waits for that phrase, nothing is waited for.
 - **A wait that is lost ends the live transcription** with a Failure that is
   retriable, as when Transcription's host starts again or its settings change.
   An application that opens it again when it fails, as above, never goes deaf
@@ -185,6 +188,14 @@ Measured on an Intel Xeon X5670:
 | 10 dB above it | 221 of 256 |
 | 5 dB above it | about 160 of 256 |
 
+Which surface is nearest is told by how far the voice swings between its
+sounds and its pauses, which a wall and an echo flatten, and not by how loud it
+is, as each surface turns its own microphone up (`src/phrases/nearest.ts`).
+With 16 voices saying "hey frontier" in one room of a measured pair, a surface
+two metres into the next room heard 3 of them and one just inside its doorway
+14. The surface in the room with the person was chosen 17 times of 18 against
+one 1.5 m or more into the next room; at the doorway itself it is nearly even.
+
 While it waits, nothing is written to the activity either; the phrase heard is,
 with how much of the wait each step ran for. The configuration view tries a
 wake word on the surface it is open on.
@@ -213,7 +224,8 @@ Every kind of event is in one log only (`KINDS` in `src/activity.ts`):
     what was heard; `latency`, the time from the end of speech to its final
     being published; `flush`, `ended` and `cancelled`; `phrase-waiting`,
     `phrase-heard` and `phrase-stopped`, a wait for a wake word and how much of
-    it each step ran for;
+    it each step ran for; `phrase-elsewhere`, a phrase that another surface
+    heard from nearer;
   - getting a model ready: `preparing`, `installing`, `downloading` with its
     progress, `downloaded`, `loading`, `ready`, `switching` to another model,
     `freed`, the files removed, `settings` that changed, and `disposed`, when

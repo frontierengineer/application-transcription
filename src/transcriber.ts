@@ -6,6 +6,7 @@ import { type Machine, messageOf } from './machine.ts';
 import { bytesOf, type Model, MODELS, modelOf, SILERO } from './models.ts';
 import { floatOf } from './pcm.ts';
 import { type Heard, PhraseListener, workSaid } from './phrases/listener.ts';
+import { Nearest } from './phrases/nearest.ts';
 import { PHRASE_FILES, type PhraseFiles, PhraseModel, PHRASES_DIRECTORY, type Ready } from './phrases/model.ts';
 import { servePhrases, type Serving } from './phrases/serving.ts';
 import { Preparation, type Prepared, Serial } from './preparing.ts';
@@ -75,6 +76,8 @@ interface Loaded {
   turns: Turns;
   // How many of them someone is speaking to now.
   speaking: number;
+  // Which of them a phrase is for that more than one of them heard.
+  nearest: Nearest;
 }
 
 // What a live transcription follows of the settings, and where it says what
@@ -335,24 +338,34 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   };
 
   // Hears samples while it waits, and answers what is left to transcribe of
-  // them once the phrase is heard.
-  const listen = (samples: Float32Array): Float32Array | null => {
+  // them once the phrase is heard, unless another heard it from nearer.
+  const listen = async (samples: Float32Array): Promise<Float32Array | null> => {
     if (asleep === null) return samples;
+    const mine = asleep;
     skipped += samples.length;
-    const found: Heard | null = asleep.listener?.hear(samples) ?? null;
+    const found: Heard | null = mine.listener?.hear(samples) ?? null;
     if (found === null) return null;
+    const forIt = await loaded.nearest.heard(mine, found.phrase, found.said);
+    if (closed || asleep !== mine) return null;
+    if (!forIt) {
+      mine.listener?.passOver();
+      note('phrase-elsewhere', `${quoted(found.phrase)} was heard better by another surface that waits for it, so this one waits on.`);
+      return null;
+    }
     const after = found.after.slice(PHRASE_END);
     skipped -= after.length;
     const atMs = at(heard);
-    const { end, listener } = asleep;
+    const { end, listener } = mine;
     note('phrase-heard', `${quoted(found.phrase)}, said by ${seconds(atMs)} of audio. ${listener === null ? '' : `${workSaid(listener.work)}.`}`);
     asleep = null;
+    loaded.nearest.gone(mine);
     // Nothing said before the phrase is decoded with what comes after it.
     settledTo = heard;
     end({ kind: 'heard', phrase: found.phrase, atMs });
     return after;
   };
   const wake = (): void => {
+    if (asleep !== null) loaded.nearest.gone(asleep);
     asleep?.end({ kind: 'ended' });
     asleep = null;
   };
@@ -384,12 +397,14 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
         end({ kind: 'ended' });
         return null;
       }
+      if (asleep === mine && mine.listener !== null) loaded.nearest.waiting(mine, phrases);
       if (asleep === mine) note('phrase-waiting', `Waiting for ${phrases.map(quoted).join(' or ')}, and transcribing nothing until it is heard.`);
       return {
         ended,
         stop: () => {
           if (asleep !== mine || mine.listener === null) return;
           mine.listener = null;
+          loaded.nearest.gone(mine);
           note('phrase-stopped', `Nobody waits for the phrase any more. ${workSaid(listener.work)}.`);
           end({ kind: 'ended' });
         },
@@ -397,7 +412,7 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     },
     async write(audio) {
       if (closed) return;
-      const samples = listen(floatOf(audio));
+      const samples = await listen(floatOf(audio));
       if (samples === null) return;
       arrived(samples.length);
       remember(samples);
@@ -548,7 +563,7 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
     const freed = await removeAllBut(placed, [model.id, silero.name, PHRASES_DIRECTORY], signal);
     if (freed.removed.length > 0) activity.record('', 'freed', `Removed ${freed.removed.join(', ')} from this worker: ${megabytes(freed.bytes)} MB.`);
     for (const failed of freed.failed) activity.record('', 'error', `Could not remove ${failed}.`);
-    const value: Loaded = { model, sherpa: runtime.sherpa, recognizer, vadModel: join(placed, silero.name), turns: new Turns(decodesAtOnce(threads, machine.cores)), speaking: 0 };
+    const value: Loaded = { model, sherpa: runtime.sherpa, recognizer, vadModel: join(placed, silero.name), turns: new Turns(decodesAtOnce(threads, machine.cores)), speaking: 0, nearest: new Nearest((ms, run) => machine.later(ms, run)) };
     machine.later(0, () => retire((loaded) => loaded !== value));
     return { ok: true, value };
   };

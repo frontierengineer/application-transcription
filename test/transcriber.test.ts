@@ -484,6 +484,32 @@ test('while it waits for a phrase nothing is decoded, published or noted, and th
   assert.deepEqual(kinds.slice(0, kinds.indexOf('phrase-heard') + 1), ['opened', 'phrase-waiting', 'phrase-heard']);
 });
 
+test('a phrase that two live transcriptions waiting for it both hear wakes the nearest, and the other waits on for the next', async () => {
+  const h = harness();
+  const { engine, stream: wall, wait } = await phraseStream(h, []);
+  const wallWaits = await wait();
+  const { files } = fakePhraseFiles(PIECES);
+  const spotted = await new PhraseModel(h.machine, h.directories.placed, () => undefined, files).spotter(h.sherpa, ['hey frontier'], 0.1);
+  assert.ok(spotted.ok);
+  const events: SpeechTranscriberEvent[] = [];
+  const laptop = (await opened(engine, events)) as PhraseStream;
+  const laptopWaits = await laptop.waitFor(['hey frontier'], spotted.spotter);
+  assert.ok(wallWaits && laptopWaits);
+  let woken: Waited | null = null;
+  void laptopWaits.ended.then((ended) => { woken = ended; });
+  await Promise.all([say(wall, [2000, 0], [600, PHRASE], [300, 0]), say(laptop, [2000, 0.02], [600, PHRASE], [300, 0.02])]);
+  assert.equal((await wallWaits.ended).kind, 'heard');
+  await say(laptop, [2000, 0.02], [1500, 0.5], [1200, 0.02]);
+  assert.deepEqual([woken, events], [null, []], 'what the person said to the wall is not for the laptop');
+  await say(laptop, [600, PHRASE], [300, 0.02]);
+  assert.equal((await laptopWaits.ended).kind, 'heard', 'the next one is, as only it waits');
+  await laptop.end();
+  await wall.end();
+  await engine.dispose?.();
+  const elsewhere = [activityIn(h)?.events ?? []].flat().filter((event) => event.kind === 'phrase-elsewhere');
+  assert.deepEqual(elsewhere.map(({ stream, detail }) => [stream, detail]), [['s2', '“hey frontier” was heard better by another surface that waits for it, so this one waits on.']]);
+});
+
 test('a wait settles what was being said first, and one that is over for any reason but the phrase leaves the stream hearing nothing', async () => {
   const h = harness();
   const events: SpeechTranscriberEvent[] = [];

@@ -23,13 +23,16 @@ const LONGEST = Math.round((30 * RATE) / WINDOW);
 // answers a little after the phrase is over.
 const AFTER = Math.round((0.8 * RATE) / WINDOW);
 
-// A phrase heard: which, the sample it was over by, and all that was heard
-// after that.
+// A phrase heard: which, the sample it was over by, how it sounded, with a
+// little before it, and all that was heard after it.
 export interface Heard {
   phrase: string;
   at: number;
+  said: Float32Array;
   after: Float32Array;
 }
+
+type Found = Omit<Heard, 'said' | 'after'>;
 
 // How many windows each step heard, of all there were.
 export interface Work {
@@ -68,19 +71,28 @@ export class PhraseListener {
   }
 
   // Hears the next samples, and answers once the phrase is in them, after which
-  // it hears no more.
+  // it hears no more, unless it is told to pass over it.
   hear(samples: Float32Array): Heard | null {
     const joined = new Float32Array(this.waiting.length + samples.length);
     joined.set(this.waiting);
     joined.set(samples, this.waiting.length);
     let at = 0;
-    let found: Omit<Heard, 'after'> | null = null;
+    let found: Found | null = null;
     for (; found === null && joined.length - at >= WINDOW; at += WINDOW) found = this.window(joined.slice(at, at + WINDOW));
     this.waiting = joined.slice(at);
-    return found === null ? null : { ...found, after: this.since(found.at) };
+    if (found === null) return null;
+    const after = this.since(found.at);
+    const said = this.since(0);
+    return { ...found, said: said.slice(0, said.length - after.length), after };
   }
 
-  private window(samples: Float32Array): Omit<Heard, 'after'> | null {
+  // Hears on after a phrase that was not for it, as if it had not been said.
+  passOver(): void {
+    this.kept.length = 0;
+    this.stream = null;
+  }
+
+  private window(samples: Float32Array): Found | null {
     this.heard += samples.length;
     this.work.windows += 1;
     this.kept.push(samples);
@@ -124,7 +136,7 @@ export class PhraseListener {
     return joined.slice(Math.max(0, joined.length - (this.heard + this.waiting.length - at)));
   }
 
-  private spot(pieces: readonly Float32Array[]): Omit<Heard, 'after'> | null {
+  private spot(pieces: readonly Float32Array[]): Found | null {
     const { stream, spotter } = this;
     if (stream === null) return null;
     for (const samples of pieces) {
