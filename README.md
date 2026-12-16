@@ -83,8 +83,9 @@ Silero's voice activity detector listens to the microphone's audio and hands
 the model only what someone said, since Whisper, given silence or noise,
 makes up words. While someone speaks, the stream publishes `speech-started`,
 then a partial of what it has heard so far, once it has heard a second of
-it, and from then no more often than `partialEveryMs`, nor than twice as long
-as the last decode took, so a slow worker keeps up. A pause of `settleMs`
+it, since words over a reply are what stops the reply, and from then no more
+often than `partialEveryMs`, nor than twice as long as the last decode took, so
+a slow worker keeps up. A pause of `settleMs`
 settles the utterance: its `final`, decoded with the 0.4 s before it, as Silero
 may mark a quiet beginning late, then `speech-ended`, which waits while the
 person is already speaking again, so a reply spoken over never plays on before

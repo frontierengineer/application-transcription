@@ -140,6 +140,25 @@ test('partials come no more often than the settings say', async () => {
   assert.ok(often > seldom * 3, `every 100 ms gave ${often}, every 2 s ${seldom}`);
 });
 
+test('the first partial of each utterance comes after a second of it, however seldom the next may come and however long the last decode took', async () => {
+  const h = harness();
+  h.sherpa.decodeMs = 60;
+  h.store.values.set(SETTINGS_KEY, { partialEveryMs: 5000 });
+  const events: SpeechTranscriberEvent[] = [];
+  const stream = await opened(await ready(h), events);
+  const partials = (): string[] => events.flatMap((event) => (event.kind === 'partial' ? [event.utteranceId] : []));
+  const finals = (): number => events.filter((event) => event.kind === 'final').length;
+  await say(stream, [1400, 0.5]);
+  await eventually('the first words of the first', () => partials().length === 1);
+  await say(stream, [800, 0]);
+  await eventually('the first to be settled', () => finals() === 1);
+  await say(stream, [1400, 0.5]);
+  await eventually('the first words of the second', () => partials().length === 2);
+  await say(stream, [800, 0]);
+  await stream.end();
+  assert.deepEqual(partials(), ['u1', 'u2']);
+});
+
 test('two things said apart are two utterances, silence is nothing, and what Whisper makes of noise is no final', async () => {
   const h = harness();
   const events: SpeechTranscriberEvent[] = [];

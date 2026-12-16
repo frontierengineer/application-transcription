@@ -123,10 +123,11 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   const settled = new Set<string>();
   const place = loaded.turns.place();
   let partialRunning = false;
-  let lastPartial = 0;
-  // A partial comes no more often than twice as long as one takes, and less
-  // often the more people speak than are decoded at once, so a slow worker
-  // keeps up with what it settles.
+  let lastPartial = -1;
+  // An utterance's partials come no more often than twice as long as one
+  // takes, and less often the more people speak than are decoded at once, so a
+  // slow worker keeps up with what it settles. Its first waits for none of
+  // that: words over a reply are what stops it.
   let keepingUp = 0;
   let closed = false;
   let windowFrom: number | null = null;
@@ -297,7 +298,7 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
   };
   const partial = (): void => {
     const every = Math.max(Math.round((tuning.partialEveryMs() * RATE) / 1000), keepingUp * Math.max(1, loaded.speaking / loaded.turns.partialsAtOnce));
-    if (current === null || partialRunning || closed || finals > 0 || heard - current.from < FIRST_PARTIAL || heard - Math.max(current.from, lastPartial) < every) return;
+    if (current === null || partialRunning || closed || finals > 0 || heard - current.from < FIRST_PARTIAL || (lastPartial >= current.from && heard - lastPartial < every)) return;
     const { id, from } = current;
     partialRunning = true;
     lastPartial = heard;
