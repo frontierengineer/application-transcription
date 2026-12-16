@@ -116,9 +116,17 @@ const SILENT_MS = 8000;
 async function listen(context: PanelContext, act: (said: string) => void, show: (state: string) => void): Promise<void> {
   let silent: ReturnType<typeof setTimeout> | undefined;
   let speaking = false;
+  let awake = false;
+  let paused = false;
+  const showWaiting = (): void => show(paused ? 'Paused while you talk' : 'Say “hey frontier”');
   const again = (): void => { setTimeout(() => void listen(context, act, show), 5000); };
 
-  const live = await context.speechTranscription.live({}, (event) => {
+  const live = await context.speechTranscription.live({ yields: true }, (event) => {
+    if (event.kind === 'paused' || event.kind === 'resumed') {
+      paused = event.kind === 'paused';
+      if (awake) void wait();
+      else showWaiting();
+    }
     if (event.kind === 'speech-started') {
       speaking = true;
       clearTimeout(silent);
@@ -135,11 +143,13 @@ async function listen(context: PanelContext, act: (said: string) => void, show: 
   const wait = async (): Promise<void> => {
     clearTimeout(silent);
     speaking = false;
+    awake = false;
     const waiting = await context.methods.subscribe<{ phrase: string }>(applicationId, 'wait-for-phrase', { id, phrases: ['hey frontier'] }, () => {
+      awake = true;
       show('Listening');
       if (!speaking) silent = setTimeout(() => void wait(), SILENT_MS);
     });
-    if (waiting.ok) return show('Say “hey frontier”');
+    if (waiting.ok) return showWaiting();
     live.value.cancel();
     again();
   };
@@ -154,6 +164,9 @@ async function listen(context: PanelContext, act: (said: string) => void, show: 
 - It takes 1 to 8 phrases of English words, any a person chooses, with no
   training for them. Two words or more are told apart from other talk far
   better than one.
+- `yields` lets it listen all day beside everything else: a chat spoken on the
+  same surface has the microphone while it lasts, and it hears nothing until
+  `resumed`. Without it, the newer one ends it with `mic-taken`.
 - The microphone belongs to the surface, and each surface waits for itself.
   When several that wait for the same phrase hear it said, the one nearest to
   the person wakes and the others wait on. It then wakes half a second later;
