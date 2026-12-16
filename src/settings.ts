@@ -7,6 +7,9 @@ export interface Settings {
   settleMs: number;
   // How sure Silero must be that a window is speech, from 0 to 1.
   vadThreshold: number;
+  // How sure the keyword model must be that it heard a phrase waited for, from
+  // 0 to 1.
+  phraseThreshold: number;
   // The least time between two partial decodes of one utterance.
   partialEveryMs: number;
   // For decoding; 0 lets the worker choose.
@@ -15,11 +18,12 @@ export interface Settings {
 
 export const SETTINGS_KEY = 'settings/transcription';
 
-export const DEFAULTS: Settings = { model: DEFAULT_MODEL, settleMs: 700, vadThreshold: 0.5, partialEveryMs: 300, threads: 0 };
+export const DEFAULTS: Settings = { model: DEFAULT_MODEL, settleMs: 700, vadThreshold: 0.5, phraseThreshold: 0.1, partialEveryMs: 300, threads: 0 };
 
 export const RANGES = {
   settleMs: { min: 200, max: 3000, step: 50 },
   vadThreshold: { min: 0.1, max: 0.9, step: 0.05 },
+  phraseThreshold: { min: 0.05, max: 0.9, step: 0.05 },
   partialEveryMs: { min: 100, max: 5000, step: 50 },
   threads: { min: 0, max: 32, step: 1 },
 } as const;
@@ -30,7 +34,7 @@ function numberOf(value: unknown, key: Tuned): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULTS[key];
   const { min, max } = RANGES[key];
   const clamped = Math.min(max, Math.max(min, value));
-  return key === 'vadThreshold' ? Math.round(clamped * 100) / 100 : Math.round(clamped);
+  return key === 'vadThreshold' || key === 'phraseThreshold' ? Math.round(clamped * 100) / 100 : Math.round(clamped);
 }
 
 // The settings value holds, each member that is missing or not valid taken
@@ -42,6 +46,7 @@ export function settingsOf(value: unknown, models: readonly Model[] = MODELS): S
     model,
     settleMs: numberOf(held.settleMs, 'settleMs'),
     vadThreshold: numberOf(held.vadThreshold, 'vadThreshold'),
+    phraseThreshold: numberOf(held.phraseThreshold, 'phraseThreshold'),
     partialEveryMs: numberOf(held.partialEveryMs, 'partialEveryMs'),
     threads: numberOf(held.threads, 'threads'),
   };

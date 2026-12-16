@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { bytesOf, DEFAULT_MODEL, MODELS, modelOf } from '../src/models.ts';
 import { decodesAtOnce, DEFAULTS, RANGES, settingsOf, threadsFor } from '../src/settings.ts';
 
-test('missing settings are the defaults: Whisper base.en, settling after 0.7 s, Silero at 0.5, partials at most every 0.3 s, automatic threads', () => {
-  assert.deepEqual(DEFAULTS, { model: 'whisper-base-en', settleMs: 700, vadThreshold: 0.5, partialEveryMs: 300, threads: 0 });
+test('missing settings are the defaults: Whisper base.en, settling after 0.7 s, Silero at 0.5, a phrase at 0.1, partials at most every 0.3 s, automatic threads', () => {
+  assert.deepEqual(DEFAULTS, { model: 'whisper-base-en', settleMs: 700, vadThreshold: 0.5, phraseThreshold: 0.1, partialEveryMs: 300, threads: 0 });
   for (const value of [null, undefined, 'settings', 42, [], {}]) assert.deepEqual(settingsOf(value), DEFAULTS, JSON.stringify(value));
 });
 
@@ -17,9 +17,9 @@ test('each value that is missing or not valid falls back to its default, and the
 });
 
 test('each number is kept to its range, and whole where it counts milliseconds or threads', () => {
-  assert.deepEqual(settingsOf({ settleMs: 5, vadThreshold: -1, partialEveryMs: 0, threads: -3 }), { ...DEFAULTS, settleMs: RANGES.settleMs.min, vadThreshold: RANGES.vadThreshold.min, partialEveryMs: RANGES.partialEveryMs.min, threads: 0 });
+  assert.deepEqual(settingsOf({ settleMs: 5, vadThreshold: -1, phraseThreshold: 0, partialEveryMs: 0, threads: -3 }), { ...DEFAULTS, settleMs: RANGES.settleMs.min, vadThreshold: RANGES.vadThreshold.min, phraseThreshold: RANGES.phraseThreshold.min, partialEveryMs: RANGES.partialEveryMs.min, threads: 0 });
   assert.deepEqual(settingsOf({ settleMs: 1e9, vadThreshold: 3, partialEveryMs: 1e9, threads: 1000 }), { ...DEFAULTS, settleMs: RANGES.settleMs.max, vadThreshold: RANGES.vadThreshold.max, partialEveryMs: RANGES.partialEveryMs.max, threads: RANGES.threads.max });
-  assert.deepEqual(settingsOf({ settleMs: 812.6, vadThreshold: 0.4567, partialEveryMs: 250.4, threads: 2.6 }), { ...DEFAULTS, settleMs: 813, vadThreshold: 0.46, partialEveryMs: 250, threads: 3 });
+  assert.deepEqual(settingsOf({ settleMs: 812.6, vadThreshold: 0.4567, phraseThreshold: 0.1549, partialEveryMs: 250.4, threads: 2.6 }), { ...DEFAULTS, settleMs: 813, vadThreshold: 0.46, phraseThreshold: 0.15, partialEveryMs: 250, threads: 3 });
 });
 
 test('a model list without the default falls back to its first model', () => {

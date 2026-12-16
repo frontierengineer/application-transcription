@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Result, Store, StoreChange, Subscription } from '../../application';
+import type { Methods, Result, Store, StoreChange, Subscription } from '../../application';
 import type { Remote } from '../src/files.ts';
 import type { Machine } from '../src/machine.ts';
 import type { Model } from '../src/models.ts';
 import type { PhraseFiles } from '../src/phrases/model.ts';
+import { type Subscriber, Waiting } from '../src/phrases/waiting.ts';
 import type { KeywordResult, KeywordSpotter, KeywordStream, Recognizer, RecognizerStream, Sherpa, SpeechSegment, Vad, Waveform } from '../src/runtime.ts';
 
 export const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
@@ -234,10 +235,58 @@ export function fakeModel(id: string, title = id): { model: Model; served: { rem
 
 export const FAKE_SILERO = remoteOf('silero_vad.onnx', 'the contents of silero_vad.onnx');
 
+export const APPLICATION = 'github.com/frontierengineer/application-transcription';
+
+// A subscription as a method has it, whose messages go to handler, and whose
+// end, from either side, is told once.
+export function subscriberOf<Message>(handler: (message: Message) => void): { subscriber: Subscriber<Message>; end: () => void; ended: () => boolean } {
+  const callbacks: (() => void)[] = [];
+  let over = false;
+  const end = (): void => {
+    if (over) return;
+    over = true;
+    for (const callback of callbacks) callback();
+  };
+  return {
+    subscriber: {
+      publish: async (message) => {
+        if (over) return { ok: false, message: 'the subscription ended', retriable: false };
+        handler(structuredClone(message));
+        return { ok: true, value: undefined };
+      },
+      end,
+      onEnd: (callback) => {
+        callbacks.push(callback);
+        return { unsubscribe() {} };
+      },
+    },
+    end,
+    ended: () => over,
+  };
+}
+
+// The methods of Transcription as its own bundles and any application call
+// them, answered by the host given.
+export const methodsOf = (waiting: Waiting): Methods => ({
+  call: async (_application: string, method: string, input: Record<string, unknown>) => {
+    if (method !== 'report-phrase') throw new Error(`no method ${method}`);
+    const answer = waiting.report(structuredClone(input));
+    return 'ok' in answer ? answer : { ok: true, value: answer };
+  },
+  subscribe: async (_application: string, method: string, input: Record<string, unknown>, handler: (message: never) => void) => {
+    const { subscriber, end } = subscriberOf(handler as (message: unknown) => void);
+    const refused = method === 'serve-phrases' ? waiting.serve(input.id, subscriber) : await waiting.wait(input, subscriber);
+    return refused ?? { ok: true, value: { unsubscribe: end } };
+  },
+}) as Methods;
+
 export interface Harness {
   base: string;
   machine: Machine;
   store: FakeStore;
+  // Transcription's own host, and what the engine asks of it.
+  waiting: Waiting;
+  methods: Methods;
   sherpa: FakeSherpa;
   served: Map<string, Uint8Array>;
   fetched: { url: string; range: string | null }[];
@@ -281,10 +330,11 @@ export function harness(options: { installed?: boolean } = {}): Harness {
     load: () => sherpa,
   };
   served.set(FAKE_SILERO.remote.url, FAKE_SILERO.bytes);
-  return { base, machine, store: new FakeStore(), sherpa, served, fetched, directories };
+  const waiting = new Waiting();
+  return { base, machine, store: new FakeStore(), waiting, methods: methodsOf(waiting), sherpa, served, fetched, directories };
 }
 
-export const contextOf = (h: Harness) => ({ directories: h.directories, store: h.store, currentWorker: { id: 'worker-1', title: () => 'Laptop', isConnected: () => true } }) as never;
+export const contextOf = (h: Harness) => ({ applicationId: APPLICATION, methods: h.methods, directories: h.directories, store: h.store, currentWorker: { id: 'worker-1', title: () => 'Laptop', isConnected: () => true } }) as never;
 
 export async function eventually<T>(what: string, check: () => T | null | undefined | false, ms = 3000): Promise<T> {
   const deadline = Date.now() + ms;

@@ -38,6 +38,14 @@ export interface Work {
   spotted: number;
 }
 
+const share = (windows: number, all: number): string => `${all === 0 ? 0 : Number(((100 * windows) / all).toFixed(1))}%`;
+const lasted = (windows: number): string => {
+  const minutes = (windows * WINDOW) / RATE / 60;
+  return minutes < 2 ? `${Math.round(minutes * 60)} s` : minutes < 120 ? `${Math.round(minutes)} min` : `${(minutes / 60).toFixed(1)} h`;
+};
+// What waiting cost, for a person to read.
+export const workSaid = ({ windows, voiced, spotted }: Work): string => `In ${lasted(windows)} of waiting, the voice detector ran for ${share(voiced, windows)} of it and the keyword model for ${share(spotted, windows)}`;
+
 export class PhraseListener {
   readonly work: Work = { windows: 0, voiced: 0, spotted: 0 };
   private readonly gate = new Gate(RATE, WINDOW);

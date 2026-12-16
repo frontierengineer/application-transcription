@@ -13,7 +13,12 @@ body { margin: 0; background: var(--frontier-color-background); }
 .settings .model-text strong { font-weight: 600; }
 .settings .model-text small { color: var(--frontier-color-text-muted); }
 .settings .numbers { display: grid; gap: var(--frontier-space-4); grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); }
+.settings .models > *, .settings .numbers > * { margin: 0; }
 .settings .numbers input { inline-size: 10rem; }
+.settings h2 { font-size: var(--frontier-font-size-heading-4); margin: 0; }
+.settings.trial { padding-block-start: 0; }
+.settings .trial-said { margin: 0; overflow-wrap: anywhere; }
+.settings .trial-said:empty { display: none; }
 .settings [role="status"]:empty, .settings [role="alert"]:empty { display: none; }
 `;
 

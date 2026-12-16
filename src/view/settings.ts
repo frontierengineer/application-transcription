@@ -4,9 +4,10 @@ import { DEFAULTS, RANGES, SETTINGS_KEY, type Settings, settingsOf } from '../se
 import { failedToast, text } from '../text.ts';
 import { ds, h, info } from './dom.ts';
 import { settingsCss } from './styles.ts';
+import { trialOf } from './trial.ts';
 
 type Tuned = keyof typeof RANGES;
-const TUNED: readonly Tuned[] = ['settleMs', 'vadThreshold', 'partialEveryMs', 'threads'];
+const TUNED: readonly Tuned[] = ['settleMs', 'vadThreshold', 'phraseThreshold', 'partialEveryMs', 'threads'];
 
 // The configuration view: which model Transcription runs, and how it listens,
 // kept in the store at SETTINGS_KEY, which the worker follows as it changes.
@@ -33,7 +34,7 @@ export function mountSettings(context: ConfigurationContext): void {
   });
   const fields = TUNED.map((key) => {
     const { min, max, step } = RANGES[key];
-    const input = h('input', { type: 'number', name: key, min: String(min), max: String(max), step: String(step), inputmode: key === 'vadThreshold' ? 'decimal' : 'numeric' });
+    const input = h('input', { type: 'number', name: key, min: String(min), max: String(max), step: String(step), inputmode: key === 'vadThreshold' || key === 'phraseThreshold' ? 'decimal' : 'numeric' });
     numbers.set(key, input);
     return h('label', info(t(`settings.${key}`), t(`info.${key}`)),
       t(`settings.${key}`),
@@ -102,10 +103,14 @@ export function mountSettings(context: ConfigurationContext): void {
     if (!edited) draw(settingsOf(read.value));
   };
   draw(DEFAULTS);
-  document.body.append(h('style', {}, settingsCss), form);
+  const trial = trialOf(context);
+  document.body.append(h('style', {}, settingsCss), form, trial.element);
   const watching = context.store.watch('settings/', (change) => {
     if (change.key === SETTINGS_KEY) void load();
   });
-  context.lifecycle.onUnmount(() => watching.unsubscribe());
+  context.lifecycle.onUnmount(() => {
+    watching.unsubscribe();
+    trial.stop();
+  });
   void load();
 }

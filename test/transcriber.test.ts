@@ -33,7 +33,7 @@ async function readied(engine: SpeechTranscriberImplementation): Promise<void> {
 
 async function opened(engine: SpeechTranscriberImplementation, events: SpeechTranscriberEvent[], language = 'en-US'): Promise<SpeechTranscriberStream> {
   await readied(engine);
-  const stream = await engine.open({ language, publish: async (event) => { events.push(event); return { ok: true, value: undefined }; }, fail: (failure) => { throw new Error(`failed: ${failure.message}`); } });
+  const stream = await engine.open({ id: 'heard-1', language, publish: async (event) => { events.push(event); return { ok: true, value: undefined }; }, fail: (failure) => { throw new Error(`failed: ${failure.message}`); } });
   assert.ok('write' in stream, `expected a stream, got ${JSON.stringify(stream)}`);
   return stream;
 }
@@ -199,7 +199,7 @@ test('flush settles what is being said at once, and cancel publishes nothing mor
 test('another language is refused, naming the field, and until the model is ready it answers Unavailable saying why', async () => {
   const h = harness();
   const engine = await ready(h);
-  assert.deepEqual(await engine.open({ language: 'fr-FR', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, message: 'Whisper hears English alone, not fr-FR', retriable: false, field: 'language' });
+  assert.deepEqual(await engine.open({ id: 'heard-1', language: 'fr-FR', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, message: 'Whisper hears English alone, not fr-FR', retriable: false, field: 'language' });
   await engine.dispose?.();
 
   const offline = harness();
@@ -208,7 +208,7 @@ test('another language is refused, naming the field, and until the model is read
   await new Promise((resolve) => { setTimeout(resolve, 20); });
   const reason = 'Getting Whisper ready on this worker did not finish: models.test answered 404 for whisper-encoder.onnx. It is tried again in 1 min.';
   assert.deepEqual(await waiting.probe(), { ready: false, reason });
-  assert.deepEqual(await waiting.open({ language: 'en', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, unavailable: true, message: reason });
+  assert.deepEqual(await waiting.open({ id: 'heard-1', language: 'en', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, unavailable: true, message: reason });
   await eventually('the failure is in the activity', () => activityIn(offline)?.events.some((event) => event.kind === 'failed'));
   await waiting.dispose?.();
 
@@ -231,7 +231,7 @@ test('choosing another model prepares it, saying so, while a live transcription 
   await new Promise((resolve) => { setTimeout(resolve, 20); });
   const probed = await engine.probe();
   assert.deepEqual(probed, { ready: false, reason: 'Getting Other model ready on this worker did not finish: models.test answered 404 for other-encoder.onnx. It is tried again in 1 min.' });
-  assert.deepEqual(await engine.open({ language: 'en', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, unavailable: true, message: (probed as { reason: string }).reason });
+  assert.deepEqual(await engine.open({ id: 'heard-1', language: 'en', publish: async () => ({ ok: true, value: undefined }), fail: () => undefined }), { ok: false, unavailable: true, message: (probed as { reason: string }).reason });
   assert.ok(existsSync(join(h.directories.placed, 'whisper', 'whisper-encoder.onnx')), 'the old model stays until the new one is ready');
 
   await say(stream, [600, 0.5], [800, 0]);
@@ -419,7 +419,7 @@ test('a decode that fails ends the stream and shows with what happened to speech
   const engine = await ready(h);
   await readied(engine);
   const failures: string[] = [];
-  const stream = await engine.open({ language: 'en-US', publish: async () => ({ ok: true, value: undefined }), fail: (failure) => { failures.push(failure.message); } });
+  const stream = await engine.open({ id: 'heard-1', language: 'en-US', publish: async () => ({ ok: true, value: undefined }), fail: (failure) => { failures.push(failure.message); } });
   assert.ok('write' in stream);
   await say(stream, [600, 0.5], [800, 0]);
   await stream.end();

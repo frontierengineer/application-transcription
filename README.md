@@ -69,11 +69,13 @@ outside its range is the nearest it allows (`src/settings.ts`).
 | `model` | `whisper-base-en` | an id in `MODELS` | The model that transcribes. Another one is prepared as above. |
 | `settleMs` | 700 | 200 to 3000 | The pause that settles what was said into its final text. |
 | `vadThreshold` | 0.5 | 0.1 to 0.9 | How sure Silero must be that it hears speech. Raise it where noise is taken for speech. |
+| `phraseThreshold` | 0.1 | 0.05 to 0.9 | How sure the keyword model must be that it heard a wake word. Raise it if one is heard when nobody said it. One of a single word is never below 0.4. |
 | `partialEveryMs` | 300 | 100 to 5000 | The least time between two partial decodes of one utterance. |
 | `threads` | 0 | 0 to 32 | The threads decoding uses; 0 is all the worker's cores but one, up to 8. Each further piece of speech decoded at the same time takes about one core more. Another number loads the model again. |
 
 `settleMs` and `vadThreshold` apply from the next live transcription,
-`partialEveryMs` at once.
+`partialEveryMs` at once. Another `phraseThreshold`, or another model, ends a live
+transcription that waits for a wake word, for its application to open it again.
 
 ## How it hears
 
@@ -101,6 +103,92 @@ first.
 
 It hears English alone; another language is refused.
 
+## Waiting for a wake word
+
+An application can have a live transcription wait for a phrase before it
+transcribes anything, for a panel on a wall that listens all day. `live()`
+answers with the live transcription's `id` and the `applicationId` of whoever
+transcribes it, and Transcription has the method `wait-for-phrase` for them:
+
+```ts
+const SILENT_MS = 8000;
+
+async function listen(context: PanelContext, act: (said: string) => void, show: (state: string) => void): Promise<void> {
+  let silent: ReturnType<typeof setTimeout> | undefined;
+  let speaking = false;
+  const again = (): void => { setTimeout(() => void listen(context, act, show), 5000); };
+
+  const live = await context.speechTranscription.live({}, (event) => {
+    if (event.kind === 'speech-started') {
+      speaking = true;
+      clearTimeout(silent);
+    }
+    if (event.kind === 'final') {
+      act(event.text);
+      void wait();
+    }
+    if (event.kind === 'ended' && event.reason === 'failed') again();
+  });
+  if (!live.ok) return again();
+  const { id, applicationId } = live.value;
+
+  const wait = async (): Promise<void> => {
+    clearTimeout(silent);
+    speaking = false;
+    const waiting = await context.methods.subscribe<{ phrase: string }>(applicationId, 'wait-for-phrase', { id, phrases: ['hey frontier'] }, () => {
+      show('Listening');
+      if (!speaking) silent = setTimeout(() => void wait(), SILENT_MS);
+    });
+    if (waiting.ok) return show('Say “hey frontier”');
+    live.value.cancel();
+    again();
+  };
+  await wait();
+}
+```
+
+- It answers once it waits. From then on nothing is published, not even
+  `speech-started`, until one of the phrases is heard: the method then
+  publishes `{ phrase, atMs }` once, and what is said after it is transcribed,
+  in the same breath too, as in "hey frontier, show me my devices".
+- It takes 1 to 8 phrases of English words, any a person chooses, with no
+  training for them. Two words or more are told apart from other talk far
+  better than one.
+- The microphone belongs to the surface, and each surface waits for itself.
+- **A wait that is lost ends the live transcription** with a Failure that is
+  retriable, as when Transcription's host starts again or its settings change.
+  An application that opens it again when it fails, as above, never goes deaf
+  without knowing.
+- Ending the subscription before the phrase leaves the live transcription
+  silent, never transcribing, and ends it after 10 seconds unless it waits
+  again.
+- Another transcriber need not offer this: its answer is then Unavailable.
+
+It costs little, as each step hears only what the one before it let through
+(`src/phrases/`), and the model that transcribes is not run at all:
+
+1. **A gate** hears everything: whether the room, above 300 Hz, is louder than
+   it has lately been.
+2. **Silero** hears only what is louder, and says whether it is a voice.
+3. **A keyword model**, 6 MB, downloaded the first time a phrase is waited for,
+   hears only what Silero takes for a voice, with a little before it.
+
+Measured on an Intel Xeon X5670:
+
+| | |
+| --- | --- |
+| Over a day in a home, with people and a television | under 3% of one core; Silero heard 44% of it, the keyword model 28% |
+| Television hours | 7 to 9% of one core |
+| A quiet hour at night | 0.1 to 0.2% of one core; the keyword model heard none of it |
+| Heard by mistake, in 15.4 hours of a home and of people reading aloud | seven phrases of two words or more, never; "computer" alone, 3 times in the 10 hours at home |
+| Heard when said, the voice 20 dB above the room | 253 of 256 |
+| 10 dB above it | 221 of 256 |
+| 5 dB above it | about 160 of 256 |
+
+While it waits, nothing is written to the activity either; the phrase heard is,
+with how much of the wait each step ran for. The configuration view tries a
+wake word on the surface it is open on.
+
 ## Activity and decoding
 
 The worker records what the engine does, with timings, so a person can see
@@ -123,7 +211,9 @@ Every kind of event is in one log only (`KINDS` in `src/activity.ts`):
     `queued`, a partial or final waiting for other decodes; `skipped`, a
     partial whose speech ended before its turn; `partial` and `final`, with
     what was heard; `latency`, the time from the end of speech to its final
-    being published; `flush`, `ended` and `cancelled`;
+    being published; `flush`, `ended` and `cancelled`; `phrase-waiting`,
+    `phrase-heard` and `phrase-stopped`, a wait for a wake word and how much of
+    it each step ran for;
   - getting a model ready: `preparing`, `installing`, `downloading` with its
     progress, `downloaded`, `loading`, `ready`, `switching` to another model,
     `freed`, the files removed, `settings` that changed, and `disposed`, when
@@ -184,3 +274,5 @@ of it:
 - Moonshine base: MIT
 - Parakeet TDT 0.6B v2: CC-BY-4.0
 - Silero VAD: MIT
+- The keyword model, trained on GigaSpeech by the makers of sherpa-onnx: Apache
+  2.0

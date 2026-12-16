@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { floatOf } from '../src/pcm.ts';
 import { Gate } from '../src/phrases/gate.ts';
 import { PhraseListener } from '../src/phrases/listener.ts';
-import { PhraseModel, phrasesOf } from '../src/phrases/model.ts';
+import { phrasesOf } from '../src/phrases/asked.ts';
+import { PhraseModel } from '../src/phrases/model.ts';
 import { cutOf, piecesOf } from '../src/phrases/pieces.ts';
 import { FakeVad, fakePhraseFiles, harness, type Harness, pcm, PHRASE, PIECES } from './harness.ts';
 

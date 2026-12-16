@@ -24,6 +24,25 @@
     ],
     "configuration": {}
   },
+  "host": {
+    "methods": [
+      {
+        "id": "wait-for-phrase",
+        "title": "Wait for a phrase",
+        "description": "Makes an open live transcription wait for a wake word: it transcribes and publishes nothing until one of the phrases is heard, then what is said after it, in the same breath too. Takes { id: string, phrases: string[] }: the id live() answers with, and 1 to 8 phrases of English words, each at most 60 letters; two words or more are told apart from other talk far better than one. Answers once it waits. Publishes one message, { phrase: string, atMs: number }, the phrase heard and when it was over in milliseconds of the live transcription's audio, and ends; wait again for the next one. Ending the subscription sooner leaves the live transcription silent, never transcribing, and ends it unless it waits again within 10 seconds. A wait that is lost, or whose settings change, ends the live transcription with a Failure that is retriable: open it again and wait. Unavailable when Transcription has no live transcription with the id open."
+      },
+      {
+        "id": "serve-phrases",
+        "title": "Serve waits for a phrase",
+        "description": "Called by Transcription's own transcriber for each live transcription it has open. Takes { id: string }, and publishes what to wait for."
+      },
+      {
+        "id": "report-phrase",
+        "title": "Report on a wait for a phrase",
+        "description": "Called by Transcription's own transcriber: that it waits, cannot, or has heard a phrase. Takes { id: string, wait: number, kind: 'waiting' | 'refused' | 'heard' } and what belongs to each. Answers {}."
+      }
+    ]
+  },
   "worker": {
     "speechTranscriber": {
       "title": "Transcription",

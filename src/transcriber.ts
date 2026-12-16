@@ -5,8 +5,9 @@ import { adopt, fetchAll, fetchFile, megabytes, present, type Remote, removeAllB
 import { type Machine, messageOf } from './machine.ts';
 import { bytesOf, type Model, MODELS, modelOf, SILERO } from './models.ts';
 import { floatOf } from './pcm.ts';
-import { type Heard, PhraseListener } from './phrases/listener.ts';
-import { PHRASE_FILES, type PhraseFiles, PhraseModel, PHRASES_DIRECTORY } from './phrases/model.ts';
+import { type Heard, PhraseListener, workSaid } from './phrases/listener.ts';
+import { PHRASE_FILES, type PhraseFiles, PhraseModel, PHRASES_DIRECTORY, type Ready } from './phrases/model.ts';
+import { servePhrases, type Serving } from './phrases/serving.ts';
 import { Preparation, type Prepared, Serial } from './preparing.ts';
 import { type KeywordSpotter, type Recognizer, type Sherpa, type SpeechSegment, sherpaOnnx } from './runtime.ts';
 import { decodesAtOnce, DEFAULTS, SETTINGS_KEY, type Settings, settingsOf, threadsFor } from './settings.ts';
@@ -32,6 +33,7 @@ const FIRST_PARTIAL = RATE;
 // download's progress is noted.
 const AUDIO_EVERY_MS = 1000;
 const DOWNLOAD_STEPS = 10;
+const CHANGED = 'The settings of Transcription changed. Open the live transcription again.';
 const SETTLING = 'Reading the settings of Transcription.';
 
 // How sure Silero must be, while a phrase is waited for, that it hears a
@@ -59,6 +61,8 @@ export interface PhraseStream extends SpeechTranscriberStream {
   // transcribes and publishes nothing until one of phrases is heard, and then
   // what is said after it. Null once it has ended.
   waitFor(phrases: readonly string[], spotter: KeywordSpotter): Promise<PhraseWait | null>;
+  // Ends it, as something that can be tried again, for the reason given.
+  fail(message: string): void;
 }
 
 interface Loaded {
@@ -340,8 +344,8 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
     const after = found.after.slice(PHRASE_END);
     skipped -= after.length;
     const atMs = at(heard);
-    note('phrase-heard', `${quoted(found.phrase)}, said by ${seconds(atMs)} of audio.`);
-    const { end } = asleep;
+    const { end, listener } = asleep;
+    note('phrase-heard', `${quoted(found.phrase)}, said by ${seconds(atMs)} of audio. ${listener === null ? '' : `${workSaid(listener.work)}.`}`);
     asleep = null;
     // Nothing said before the phrase is decoded with what comes after it.
     settledTo = heard;
@@ -386,7 +390,7 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
         stop: () => {
           if (asleep !== mine || mine.listener === null) return;
           mine.listener = null;
-          note('phrase-stopped', 'Nobody waits for the phrase any more.');
+          note('phrase-stopped', `Nobody waits for the phrase any more. ${workSaid(listener.work)}.`);
           end({ kind: 'ended' });
         },
       };
@@ -420,6 +424,12 @@ function live(loaded: Loaded, input: SpeechTranscriberOpenInput, machine: Machin
       waiting = joined.slice(to);
       partial();
       return undefined;
+    },
+    fail(message) {
+      if (closed) return;
+      closed = true;
+      note('error', message);
+      input.fail({ ok: false, message, retriable: true });
     },
     async flush() {
       note('flush', 'Settling what was heard so far.');
@@ -465,6 +475,7 @@ function changes(before: Settings, after: Settings, models: readonly Model[]): s
   if (before.model !== after.model) said.push(`model ${modelOf(before.model, models).title} to ${modelOf(after.model, models).title}`);
   if (before.settleMs !== after.settleMs) said.push(`settling pause ${before.settleMs} to ${after.settleMs} ms`);
   if (before.vadThreshold !== after.vadThreshold) said.push(`speech threshold ${before.vadThreshold} to ${after.vadThreshold}`);
+  if (before.phraseThreshold !== after.phraseThreshold) said.push(`phrase threshold ${before.phraseThreshold} to ${after.phraseThreshold}`);
   if (before.partialEveryMs !== after.partialEveryMs) said.push(`partials every ${before.partialEveryMs} to ${after.partialEveryMs} ms`);
   if (before.threads !== after.threads) said.push(`threads ${before.threads || 'automatic'} to ${after.threads || 'automatic'}`);
   return said;
@@ -476,7 +487,7 @@ function changes(before: Settings, after: Settings, models: readonly Model[]): s
 // meanwhile. It follows the settings from then on: another model, or another
 // number of threads, is prepared in place of the one in use, and every other
 // model's files are removed once it is ready.
-export function transcriber(context: SpeechTranscriberContext, machine: Machine, models: readonly Model[] = MODELS, silero: Remote = SILERO): SpeechTranscriberImplementation {
+export function transcriber(context: SpeechTranscriberContext, machine: Machine, models: readonly Model[] = MODELS, silero: Remote = SILERO, phraseFiles: PhraseFiles = PHRASE_FILES): SpeechTranscriberImplementation {
   const placed = context.directories.placed;
   const activity = new Activity(context.store, machine, context.currentWorker);
   let settings: Settings | null = null;
@@ -484,6 +495,14 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
   let streams = 0;
   let disposed = false;
   const reading = new Serial();
+  const phraseModel = new PhraseModel(machine, placed, (detail) => void activity.record('', 'downloaded', detail), phraseFiles);
+  // The live transcriptions open that can wait for a phrase, which one may do
+  // for weeks. One that waits as the settings it was opened with change ends,
+  // for its application to open it again with the new ones.
+  const open = new Set<{ stream: PhraseStream; serving: Serving; loaded: Loaded }>();
+  const retire = (old: (loaded: Loaded) => boolean): void => {
+    for (const { stream, serving, loaded } of [...open]) if (serving.waits() && old(loaded)) stream.fail(CHANGED);
+  };
 
   const load = async (model: Model, threads: number, signal: AbortSignal, report: (reason: string) => void): Promise<Prepared<Loaded>> => {
     const began = machine.now();
@@ -529,7 +548,9 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
     const freed = await removeAllBut(placed, [model.id, silero.name, PHRASES_DIRECTORY], signal);
     if (freed.removed.length > 0) activity.record('', 'freed', `Removed ${freed.removed.join(', ')} from this worker: ${megabytes(freed.bytes)} MB.`);
     for (const failed of freed.failed) activity.record('', 'error', `Could not remove ${failed}.`);
-    return { ok: true, value: { model, sherpa: runtime.sherpa, recognizer, vadModel: join(placed, silero.name), turns: new Turns(decodesAtOnce(threads, machine.cores)), speaking: 0 } };
+    const value: Loaded = { model, sherpa: runtime.sherpa, recognizer, vadModel: join(placed, silero.name), turns: new Turns(decodesAtOnce(threads, machine.cores)), speaking: 0 };
+    machine.later(0, () => retire((loaded) => loaded !== value));
+    return { ok: true, value };
   };
 
   const prepare = (next: Settings): void => {
@@ -566,7 +587,9 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
     if (disposed) return;
     const said = settings === null ? [] : changes(settings, next, models);
     if (said.length > 0) activity.record('', 'settings', `Changed ${said.join('; ')}.`);
+    const stricter = settings !== null && settings.phraseThreshold !== next.phraseThreshold;
     settings = next;
+    if (stricter) retire(() => true);
     prepare(next);
   };
 
@@ -598,7 +621,33 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
       const note = (kind: Kind, detail: string, extra: Extra = {}): void => activity.record(id, kind, detail, { ...extra, openedAt });
       note('opened', `In ${input.language}, with ${ready.model.title}.`, { model: ready.model.title });
       try {
-        return live(ready, input, machine, { settleMs: settings.settleMs, vadThreshold: settings.vadThreshold, partialEveryMs: () => settings?.partialEveryMs ?? DEFAULTS.partialEveryMs, note });
+        const stream = live(ready, input, machine, { settleMs: settings.settleMs, vadThreshold: settings.vadThreshold, partialEveryMs: () => settings?.partialEveryMs ?? DEFAULTS.partialEveryMs, note });
+        // A Frontier from before live transcriptions had an id gives none, and
+        // nobody can then name this one to wait for a phrase on it.
+        if ((input.id as string | undefined) === undefined) return stream;
+        const spotterFor = async (phrases: readonly string[]): Promise<Ready> => {
+          const now = current?.preparation.value() ?? ready;
+          if (now !== ready) stream.fail(CHANGED);
+          return now === ready ? phraseModel.spotter(ready.sherpa, phrases, settings?.phraseThreshold ?? DEFAULTS.phraseThreshold) : { ok: false, reason: CHANGED };
+        };
+        const serving = servePhrases({ methods: context.methods, applicationId: context.applicationId, id: input.id, stream, spotterFor, machine });
+        const mine = { stream, serving, loaded: ready };
+        open.add(mine);
+        const over = (): void => {
+          open.delete(mine);
+          serving.stop();
+        };
+        return {
+          ...stream,
+          end: () => {
+            over();
+            return stream.end();
+          },
+          cancel: () => {
+            over();
+            return stream.cancel();
+          },
+        };
       } catch (thrown) {
         const message = `The voice detector did not start: ${messageOf(thrown)}`;
         note('error', message);

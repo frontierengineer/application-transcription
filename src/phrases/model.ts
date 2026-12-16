@@ -30,8 +30,6 @@ export const PHRASE_FILES: PhraseFiles = {
 // The directory its files are kept in, beside the models'.
 export const PHRASES_DIRECTORY = 'phrases';
 
-export const MOST_PHRASES = 8;
-const LONGEST_PHRASE = 60;
 // Fewer pieces than these, as of "hey", are in too much of what people say.
 const FEWEST_PIECES = 3;
 // How sure the model must be of a phrase of one word, however willing it is told
@@ -41,21 +39,6 @@ const FEWEST_PIECES = 3;
 const ONE_WORD = 0.4;
 // How many spotters are kept loaded, each for a set of phrases.
 const KEPT = 3;
-
-export type Phrases = { ok: true; phrases: string[] } | { ok: false; reason: string };
-
-// The phrases of a caller's input, each in lower case with single spaces, or
-// why they cannot be waited for.
-export function phrasesOf(given: unknown): Phrases {
-  if (!Array.isArray(given) || given.length === 0 || given.length > MOST_PHRASES) return { ok: false, reason: `phrases is a list of 1 to ${MOST_PHRASES} phrases` };
-  const phrases: string[] = [];
-  for (const each of given as unknown[]) {
-    const phrase = typeof each === 'string' ? each.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ') : '';
-    if (phrase === '' || phrase.length > LONGEST_PHRASE || !/^[a-z' ]+$/.test(phrase)) return { ok: false, reason: `a phrase is English words, at most ${LONGEST_PHRASE} letters, with no digits or punctuation, not ${JSON.stringify(each)}` };
-    if (!phrases.includes(phrase)) phrases.push(phrase);
-  }
-  return { ok: true, phrases };
-}
 
 export type Ready = { ok: true; spotter: KeywordSpotter } | { ok: false; reason: string; phrase?: true };
 

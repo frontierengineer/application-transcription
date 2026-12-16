@@ -50,9 +50,38 @@ const store = {
 
 const toasts: ToastInput[] = [];
 const unmounts: (() => void)[] = [];
+// What the trial of a wake word asks of this surface, and what answers it: a
+// test sets live's answer and tells its events, and the phrase heard.
+const speech = {
+  id: 'heard-1' as string | undefined,
+  applicationId: 'github.com/frontierengineer/application-transcription',
+  refused: '',
+  waits: [] as { input: unknown; left: boolean }[],
+  cancelled: 0,
+  tell: (_event: unknown): void => undefined,
+  heard: (_message: unknown): void => undefined,
+};
+const preferences = new Map<string, unknown>();
 const context = () => ({
   applicationId: 'github.com/frontierengineer/application-transcription',
   store,
+  surfacePreferences: { get: (key: string) => preferences.get(key) ?? null, set: (key: string, value: unknown) => void preferences.set(key, value), delete: (key: string) => void preferences.delete(key) },
+  speechTranscription: {
+    live: async (_options: unknown, handler: (event: unknown) => void) => {
+      speech.tell = handler;
+      return { ok: true, value: { id: speech.id, applicationId: speech.applicationId, cancel: () => { speech.cancelled += 1; } } };
+    },
+  },
+  methods: {
+    subscribe: async (_application: string, method: string, input: unknown, handler: (message: unknown) => void) => {
+      if (method !== 'wait-for-phrase') throw new Error(`no method ${method}`);
+      if (speech.refused !== '') return { ok: false, message: speech.refused, retriable: false };
+      const wait = { input, left: false };
+      speech.waits.push(wait);
+      speech.heard = handler;
+      return { ok: true, value: { unsubscribe: () => { wait.left = true; } } };
+    },
+  },
   toasts: { show: async (toast: ToastInput) => { toasts.push(toast); return { ok: true, value: undefined }; } },
   translate: (token: string) => texts[token] ?? token,
   currentSurface: { language: () => 'en-GB' },
@@ -61,6 +90,8 @@ const context = () => ({
 
 Object.assign(window, {
   store,
+  speech,
+  preferences,
   toasts,
   mountView(which: 'configuration' | keyof typeof registration.panels) {
     return which === 'configuration' ? registration.configuration.mount(context()) : registration.panels[which].mount(context());
