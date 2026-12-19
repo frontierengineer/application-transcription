@@ -13,6 +13,61 @@ as it is spoken with the model chosen on its configuration view, Whisper
 base.en unless another is. A person chooses it, and the worker it runs on, in
 the Speech tab of Settings.
 
+It also offers **dictation**, beside the real time a chat holds: a key, then
+speech, then the key again, and the words are typed where the cursor is.
+
+## Dictation
+
+Press **Ctrl+Shift+Space** (**Cmd+Shift+Space** on a Mac) on a Workstation, or
+run **Start or stop dictation** from the Command Palette, and speak. Nothing
+is typed while you speak. Press the key again to stop: the microphone is let
+go and everything said is typed at the cursor, once, as one line, into
+whatever has the focus: a chat's composer, a terminal, any Panel's field.
+Nothing is sent and no Turn starts. The key can be bound to another chord in
+the Key bindings tab of Settings.
+
+- **The key works while another app has the focus**, on a Workstation: an
+  editor, a browser, a terminal outside Frontier. Frontier holds the chord at
+  the operating system, so the press reaches it, and the words are typed into
+  whatever has the focus there. A chord bound in its place must be one chord
+  holding Cmd, Ctrl or Alt. Where the operating system refuses the chord, as
+  when another app holds it, or a Wayland desktop with no global shortcuts
+  portal, the key works only while Frontier has the focus, and a notice and
+  the Key bindings tab say so, with why.
+- **A tone rises** as it starts listening, and **another falls** as it stops,
+  so you hear it start and end without looking. Frontier plays them and tells
+  the speech transcriber what it plays, as it does with everything Frontier
+  says aloud, so a tone is never heard as speech.
+
+- **What hears it** is the speech transcriber set as main in the Speech tab,
+  whichever it is, in the Surface's language, through Core's live
+  transcription: Transcription never sees the audio.
+- **While it listens** the Badge Dock says so, as it does for every listener:
+  Waiting until something is said, Listening while it is, with Transcription
+  named in its info.
+- **One line**: what was said is typed with no line break in it, so a terminal
+  never runs what it heard.
+- **It ends** at the next press and at no other time on its own, except when
+  another listener takes the microphone, as a chat's real time turned on does,
+  or when it fails. Either of those types nothing, so nothing lands somewhere
+  the person did not expect; another listener is told of in a notice, and a
+  failure the Shell tells with why.
+- **Holding the key** is one press: the key repeating, while it is held, runs
+  nothing more.
+- **Only a person starts it**, at the Surface they are at: an agent that
+  calls the Action is refused, in a Session or outside any, and a Surface that
+  is not a Workstation, with no cursor to type at, answers that it is
+  unavailable.
+- **Nothing said is lost**: each thing dictated is kept in the **Dictation
+  history** Panel, on every Surface, newest first, the last 200 of them: typed,
+  not typed and why, or cut short. Each can be inserted at the cursor, where
+  the focus was before Insert was pressed, or copied. When the cursor does not
+  take what was said, as when nothing that takes text has the focus, the press
+  that stopped it answers why, the words themselves, and that they are kept
+  there. Each is kept in the Application's store at
+  `dictation/<time>-<letters>`, so two Surfaces dictating at once keep both;
+  **Delete** removes one, and **Clear** removes them all, on every Surface.
+
 ## Models
 
 Each runs on the worker's processor with sherpa-onnx, quantized to 8 bits

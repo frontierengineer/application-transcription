@@ -20,7 +20,25 @@
         "icon": [{ "d": "M3 17.5a9 9 0 0 1 18 0M12 17.5l4-6", "kind": "outline" }],
         "minWidth": 320,
         "minHeight": 240
+      },
+      {
+        "id": "history",
+        "title": "Dictation history",
+        "description": "Everything dictated, on any Surface, newest first: whether it was typed, not typed and why, or cut short by another listener or a failure, each to insert at the cursor, copy or delete.",
+        "icon": [{ "d": "M12 8v4l3 2M3.05 11a9 9 0 1 1 .5 4M3 4v7h7", "kind": "outline" }],
+        "minWidth": 320,
+        "minHeight": 240
       }
+    ],
+    "actions": [
+      {
+        "id": "dictate",
+        "title": "Start or stop dictation",
+        "description": "Starts dictation on this Surface, typing nothing while the person speaks; run again, it stops and types everything said, once, at the cursor, into whatever has focus, as one line with no Turn. What it heard is kept in Dictation history, whatever took it. Only a person starts it, at a Workstation, so an agent's call is refused."
+      }
+    ],
+    "keybindings": [
+      { "chord": "cmd+shift+space", "actionId": "dictate", "global": true }
     ],
     "configuration": {}
   },

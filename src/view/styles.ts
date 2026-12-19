@@ -40,3 +40,18 @@ body { overflow: hidden; background: var(--frontier-color-background); }
 .events tr[data-stream=""] td.detail { color: var(--frontier-color-text-muted); }
 .activity [role="alert"]:empty { display: none; }
 `;
+
+export const historyCss = `
+body { margin: 0; background: var(--frontier-color-background); }
+.history { box-sizing: border-box; padding: var(--frontier-space-4); text-align: start; }
+.history .top h1 { flex: 1; margin: 0; font-size: var(--frontier-font-size-heading-4); }
+.history .dictated { display: grid; gap: var(--frontier-space-2); padding: var(--frontier-space-3); border-radius: var(--frontier-radius-medium); background: var(--frontier-color-surface-sunken); }
+.history .dictated .head { min-inline-size: 0; }
+.history .dictated .why { margin: 0; overflow-wrap: anywhere; color: var(--frontier-color-text-muted); font-size: var(--frontier-font-size-small); }
+.history .dictated .when { margin-inline-start: auto; white-space: nowrap; color: var(--frontier-color-text-muted); font-size: var(--frontier-font-size-small); }
+.history .dictated .said { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.history .muted { margin: 0; color: var(--frontier-color-text-muted); }
+.history frontier-empty { margin-block: var(--frontier-space-6); }
+.history [role="status"], .history [role="alert"] { margin: 0; }
+.history [role="status"]:empty, .history [role="alert"]:empty { display: none; }
+`;

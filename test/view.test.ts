@@ -25,7 +25,9 @@ type Locator = {
   waitFor(options?: { state?: string; timeout?: number }): Promise<void>;
   first(): Locator;
   last(): Locator;
+  nth(index: number): Locator;
   locator(selector: string): Locator;
+  getByRole(role: string, options?: Record<string, unknown>): Locator;
 };
 type Page = {
   setContent(html: string): Promise<void>;
@@ -64,7 +66,7 @@ after(async () => {
   await browser?.close();
 });
 
-async function open(which: 'configuration' | 'activity' | 'decoding', setup = '', size = { width: 900, height: 700 }): Promise<Page> {
+async function open(which: 'configuration' | 'activity' | 'decoding' | 'history', setup = '', size = { width: 900, height: 700 }): Promise<Page> {
   const page = await browser!.newPage({ viewport: size, colorScheme: 'light' });
   await page.setContent('<!doctype html><html data-mode="light"><head><meta charset="utf-8"></head><body></body></html>');
   await page.addScriptTag({ content: designSystem, type: 'module' });
@@ -80,7 +82,7 @@ async function open(which: 'configuration' | 'activity' | 'decoding', setup = ''
 async function said(page: Page, state: string): Promise<void> {
   assert.deepEqual(await page.evaluate<string[]>(undescribed), [], `${state}: each control shown that says nothing in data-info`);
   const body = await page.evaluate<string>('document.body.innerText + " " + [...document.querySelectorAll("[data-info]")].map((element) => element.getAttribute("data-info") + element.getAttribute("data-info-title")).join(" ")');
-  assert.doesNotMatch(body, /\b(settings|activity|decoding|info|toast)\.[a-z_]+/i, `${state}: a token shows untranslated`);
+  assert.doesNotMatch(body, /\b(settings|activity|decoding|history|info|toast)\.[a-z_]+/i, `${state}: a token shows untranslated`);
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -356,5 +358,58 @@ test('a wake word is tried on this surface: it waits, shows what is said after t
   await page.evaluate('window.speech.id = undefined');
   await button.click();
   await state('This Frontier is too old to wait for a wake word. Update it and try again.');
+  await page.close();
+});
+
+test('the dictation history lists what was dictated, newest first, saying what took it; it inserts each where the focus was, copies it, deletes one, follows other Surfaces and clears', async () => {
+  const page = await open('history', `
+    window.store.put('dictation/001797500000000-a', { at: 1797500000000, text: 'Open the login test.', took: 'typed', reason: '' });
+    window.store.put('dictation/001797500420000-b', { at: 1797500420000, text: 'Lost words.', took: 'not-typed', reason: 'nothing that takes text has the focus' });
+    window.store.put('dictation/001797501300000-c', { at: 1797501300000, text: 'Half a thought', took: 'cut-short', reason: 'another listener took the microphone' });
+    window.store.put('dictation/001797501400000-d', 'not one');
+  `);
+  await page.getByText('Half a thought').waitFor();
+  const rows = page.locator('[data-dictated]');
+  assert.deepEqual(await rows.locator('.said').allTextContents(), ['Half a thought', 'Lost words.', 'Open the login test.'], 'newest first, and what is not a dictation is left out');
+  assert.deepEqual(await rows.locator('frontier-badge').allTextContents(), ['Cut short', 'Not typed', 'Typed']);
+  assert.deepEqual(await rows.locator('.why').allTextContents(), ['another listener took the microphone', 'nothing that takes text has the focus'], 'why each was not typed, whole; nothing for one typed');
+  await shot(page, 'history');
+
+  await page.evaluate("const field = document.createElement('textarea'); field.id = 'elsewhere'; field.dataset.infoTitle = 'Elsewhere'; field.dataset.info = 'Another field, where the words go.'; document.body.prepend(field); field.focus();");
+  await rows.nth(1).getByRole('button', { name: 'Insert' }).click();
+  await eventually(async () => (await page.evaluate<string[]>('window.cursor.inserted')).length === 1, 'the words to be inserted');
+  assert.deepEqual(await page.evaluate<string[]>('window.cursor.inserted'), ['Lost words.']);
+  assert.equal(await page.evaluate<string>('document.activeElement.id'), 'elsewhere', 'pressing Insert leaves the focus where the words are to go');
+  await page.evaluate("window.cursor.answer = { ok: false, retriable: false, message: 'nothing that takes text has the focus' }");
+  await rows.nth(1).getByRole('button', { name: 'Insert' }).click();
+  await eventually(async () => (await page.locator('.history [role="alert"]').textContent()) !== '', 'the insert that failed to be said');
+  assert.equal(await page.locator('.history [role="alert"]').textContent(), 'Not inserted, as nothing that takes text has the focus.');
+
+  await rows.first().getByRole('button', { name: 'Copy' }).click();
+  await eventually(async () => (await page.evaluate<string[]>('window.clipboard.copied')).length === 1, 'the words to be copied');
+  assert.deepEqual(await page.evaluate<string[]>('window.clipboard.copied'), ['Half a thought']);
+  assert.equal(await page.locator('.history [role="status"]').textContent(), 'Copied.');
+  assert.equal(await page.locator('.history [role="alert"]').textContent(), '', 'what came of the last thing pressed is all that is said');
+
+  await page.evaluate("window.store.failWrites = 'the store is read only'");
+  await rows.nth(1).getByRole('button', { name: 'Delete' }).click();
+  await eventually(async () => (await page.locator('.history [role="alert"]').textContent()) !== '', 'the delete that failed to be said');
+  assert.equal(await page.locator('.history [role="alert"]').textContent(), 'Not deleted, as the store is read only.');
+  assert.equal(await rows.count(), 3, 'what could not be deleted stays');
+  await page.evaluate("window.store.failWrites = ''");
+  await rows.nth(1).getByRole('button', { name: 'Delete' }).click();
+  await eventually(async () => (await rows.count()) === 2, 'the one deleted to go');
+  assert.deepEqual(await rows.locator('.said').allTextContents(), ['Half a thought', 'Open the login test.'], 'only the one deleted goes');
+  assert.deepEqual(await page.evaluate<string[]>("[...window.store.values.keys()].filter((key) => key.startsWith('dictation/')).sort()"), ['dictation/001797500000000-a', 'dictation/001797501300000-c', 'dictation/001797501400000-d'], 'it is gone from the store, for every Surface');
+  assert.equal(await page.locator('.history [role="alert"]').textContent(), '');
+
+  await page.evaluate("window.store.put('dictation/001797502000000-e', { at: 1797502000000, text: 'From another Surface.', took: 'typed', reason: '' })");
+  await eventually(async () => (await rows.locator('.said').first().textContent()) === 'From another Surface.', 'the history to follow another Surface');
+
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await page.getByRole('heading', { name: 'Nothing dictated yet' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Clear' }).getAttribute('disabled'), '', 'with nothing to clear, Clear cannot be pressed');
+  assert.deepEqual(await page.evaluate<string[]>("[...window.store.values.keys()].filter((key) => key.startsWith('dictation/'))"), []);
+  await shot(page, 'history-empty');
   await page.close();
 });

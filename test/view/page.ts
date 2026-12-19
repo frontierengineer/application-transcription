@@ -62,6 +62,10 @@ const speech = {
   heard: (_message: unknown): void => undefined,
 };
 const preferences = new Map<string, unknown>();
+// What the history's Insert and Copy hand the cursor and the clipboard; a test
+// sets an answer to make the next ones fail.
+const cursor = { inserted: [] as string[], answer: null as Failure | null };
+const clipboard = { copied: [] as string[], answer: null as Failure | null };
 const context = () => ({
   applicationId: 'github.com/frontierengineer/application-transcription',
   store,
@@ -83,6 +87,8 @@ const context = () => ({
     },
   },
   toasts: { show: async (toast: ToastInput) => { toasts.push(toast); return { ok: true, value: undefined }; } },
+  cursor: { insertText: async (text: string): Promise<Result> => { if (cursor.answer !== null) return cursor.answer; cursor.inserted.push(text); return { ok: true, value: undefined }; } },
+  clipboard: { copy: async (text: string): Promise<Result> => { if (clipboard.answer !== null) return clipboard.answer; clipboard.copied.push(text); return { ok: true, value: undefined }; } },
   translate: (token: string) => texts[token] ?? token,
   currentSurface: { language: () => 'en-GB' },
   lifecycle: { onFocus: () => ({ unsubscribe() {} }), onBlur: () => ({ unsubscribe() {} }), isFocused: () => true, onUnmount: (callback: () => void) => { unmounts.push(callback); return { unsubscribe() {} }; } },
@@ -93,6 +99,8 @@ Object.assign(window, {
   speech,
   preferences,
   toasts,
+  cursor,
+  clipboard,
   mountView(which: 'configuration' | keyof typeof registration.panels) {
     return which === 'configuration' ? registration.configuration.mount(context()) : registration.panels[which].mount(context());
   },
