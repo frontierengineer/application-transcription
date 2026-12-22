@@ -93,7 +93,7 @@ const context = () => ({
   cursor: { insertText: async (text: string): Promise<Result> => { if (cursor.answer !== null) return cursor.answer; cursor.inserted.push(text); return { ok: true, value: undefined }; } },
   actions: { invoke: async (applicationId: string, actionId: string): Promise<Result> => { actions.invoked.push(`${applicationId} ${actionId}`); return actions.answer ?? { ok: true, value: undefined }; } },
   clipboard: { copy: async (text: string): Promise<Result> => { if (clipboard.answer !== null) return clipboard.answer; clipboard.copied.push(text); return { ok: true, value: undefined }; } },
-  translate: (token: string) => texts[token] ?? token,
+  translate: (token: string, values: Record<string, string | number> = {}) => (texts[token] ?? token).replace(/\{([a-z]\w*)\}/g, (whole: string, name: string) => (name in values ? String(values[name]) : whole)),
   currentSurface: { language: () => 'en-GB' },
   lifecycle: { onFocus: () => ({ unsubscribe() {} }), onBlur: () => ({ unsubscribe() {} }), isFocused: () => true, onUnmount: (callback: () => void) => { unmounts.push(callback); return { unsubscribe() {} }; } },
 }) as never;

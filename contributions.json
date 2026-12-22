@@ -34,7 +34,7 @@
       {
         "id": "dictate",
         "title": "Start or stop dictation",
-        "description": "Starts dictation on this Surface, typing nothing while the person speaks; run again, it stops and types everything said, once, at the cursor, into whatever has focus, as one line with no Turn. What it heard is kept in Dictation history, whatever took it. Only a person starts it, at a Workstation, so an agent's call is refused."
+        "description": "Starts dictation on this Surface, typing nothing while the person speaks; run again, it stops and types everything said, once, at the cursor, into whatever has focus, as one line with no Turn, kept in Dictation history whatever took it; only a person starts it, at a Workstation, so an agent's call is refused."
       }
     ],
     "keybindings": [

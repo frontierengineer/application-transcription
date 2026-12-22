@@ -40,7 +40,9 @@ export function mountHistory(context: PanelContext): void {
     said(inserted.ok ? '' : t('history.not_inserted', { reason: inserted.message }));
   };
 
-  // Runs the Action the key binding runs, so what stops it is the same press.
+  // Runs the Action the key binding runs, so what stops it is the same press:
+  // the control is named as the Action is, since the Panel is not told
+  // whether dictation listens.
   const start = async (): Promise<void> => {
     const started = await context.actions.invoke(context.applicationId, 'dictate');
     said(started.ok ? '' : started.message);

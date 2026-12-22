@@ -61,7 +61,8 @@ the Key bindings tab of Settings.
 - **Nothing said is lost**: each thing dictated is kept in the **Dictation
   history** Panel, on every Surface, newest first, the last 200 of them: typed,
   not typed and why, or cut short. With nothing dictated yet the Panel holds
-  one control, **Start dictation**, which runs what the key runs. Each can be inserted at the cursor, where
+  one control, **Start or stop dictation**, named as the Action it runs, since
+  pressed while dictation listens it stops it. Each can be inserted at the cursor, where
   the focus was before Insert was pressed, or copied. When the cursor does not
   take what was said, as when nothing that takes text has the focus, the press
   that stopped it answers why, the words themselves, and that they are kept

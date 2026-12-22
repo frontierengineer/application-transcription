@@ -435,12 +435,13 @@ test('the dictation history lists what was dictated, newest first, saying what t
   await page.close();
 });
 
-test('the dictation history with nothing dictated is an icon, a heading and the control that starts dictation, which leaves the focus where the words are to go and says why it did not start', async () => {
+test('the dictation history with nothing dictated is an icon, a heading and the one control, named as the Action it runs since the next press of it stops dictation, which leaves the focus where the words are to go and says why it did not start', async () => {
   const page = await open('history');
   await page.getByRole('heading', { name: 'Nothing dictated yet' }).waitFor();
-  assert.deepEqual(await emptyOf(page), { icons: 1, headings: ['Nothing dictated yet'], lines: [], buttons: ['Start dictation'] });
+  assert.deepEqual(await emptyOf(page), { icons: 1, headings: ['Nothing dictated yet'], lines: [], buttons: ['Start or stop dictation'] });
+  assert.equal(await page.getByRole('button', { name: 'Start or stop dictation' }).getAttribute('data-info'), 'Runs what dictation\'s key binding runs: one press listens on this Surface, and the next types what was said at the cursor.');
   await page.evaluate("const field = document.createElement('textarea'); field.id = 'elsewhere'; field.dataset.infoTitle = 'Elsewhere'; field.dataset.info = 'Another field, where the words go.'; document.body.prepend(field); field.focus();");
-  const start = page.getByRole('button', { name: 'Start dictation' });
+  const start = page.getByRole('button', { name: 'Start or stop dictation' });
   await start.click();
   await eventually(async () => (await page.evaluate<string[]>('window.actions.invoked')).length === 1, 'dictation to be started');
   assert.deepEqual(await page.evaluate<string[]>('window.actions.invoked'), ['github.com/frontierengineer/application-transcription dictate']);

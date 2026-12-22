@@ -31,7 +31,7 @@ function surface(type: 'workstation' | 'touch' | 'display' = 'workstation') {
     byAgent,
     sessionId,
     currentSurface: { type },
-    translate: (token: string) => texts[token] ?? token,
+    translate: (token: string, values: Record<string, string | number> = {}) => (texts[token] ?? token).replace(/\{([a-z]\w*)\}/g, (whole: string, name: string) => (name in values ? String(values[name]) : whole)),
     toasts: { show: async (toast: ToastInput) => { toasts.push(toast); return { ok: true, value: undefined }; } },
     cursor: {
       insertText: async (text: string): Promise<Result> => {
