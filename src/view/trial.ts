@@ -93,7 +93,6 @@ export function trialOf(context: ConfigurationContext): { element: HTMLElement; 
 
   const form = h('form', { class: 'settings trial', novalidate: true, 'aria-label': t('trial.heading') },
     h('h2', {}, t('trial.heading')),
-    h('p', { class: 'lead' }, t('trial.lead')),
     h('label', {}, t('trial.phrase'), phrase, h('small', {}, t('trial.phrase_help'))),
     ds('frontier-row', { wrap: true }, button),
     state,

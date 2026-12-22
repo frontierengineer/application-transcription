@@ -4,7 +4,6 @@
 export const settingsCss = `
 body { margin: 0; background: var(--frontier-color-background); }
 .settings { inline-size: 100%; max-inline-size: 44rem; box-sizing: border-box; padding: var(--frontier-space-5); }
-.settings .lead { margin: 0; color: var(--frontier-color-text-muted); }
 .settings .models { display: grid; gap: var(--frontier-space-2); }
 .settings label.model { inline-size: auto; align-items: flex-start; padding: var(--frontier-space-2) var(--frontier-space-3); border-radius: var(--frontier-radius-medium); background: var(--frontier-color-surface-sunken); }
 .settings label.model:has(input:checked) { background: var(--frontier-color-selected); }

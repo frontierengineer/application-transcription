@@ -83,6 +83,9 @@ async function said(page: Page, state: string): Promise<void> {
   assert.deepEqual(await page.evaluate<string[]>(undescribed), [], `${state}: each control shown that says nothing in data-info`);
   const body = await page.evaluate<string>('document.body.innerText + " " + [...document.querySelectorAll("[data-info]")].map((element) => element.getAttribute("data-info") + element.getAttribute("data-info-title")).join(" ")');
   assert.doesNotMatch(body, /\b(settings|activity|decoding|history|info|toast)\.[a-z_]+/i, `${state}: a token shows untranslated`);
+  const infos = await page.evaluate<string[]>('[...document.querySelectorAll("[data-info]")].map((element) => element.getAttribute("data-info"))');
+  assert.deepEqual(infos.filter((info) => /[.!?]\s+\S/.test(info)), [], `${state}: each control's info is one sentence`);
+  assert.equal(await page.locator('.lead').count(), 0, `${state}: no paragraph explains the view`);
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -126,6 +129,15 @@ test('the configuration view shows each model with its size and use, saves the s
   assert.equal(await page.getByLabel('Speech threshold').inputValue(), '0.5');
   assert.equal(await page.getByLabel(/Partial results at most every/).inputValue(), '300');
   assert.equal(await page.getByLabel('Decoding threads').inputValue(), '0');
+  assert.deepEqual(await page.locator('form.settings:not(.trial) label small').allTextContents().then((all) => all.filter((each) => each.startsWith('From '))), [
+    'From 200 to 3000; default 700.',
+    'From 0.1 to 0.9; default 0.5.',
+    'From 0.05 to 0.9, a single word\'s never below 0.4; default 0.1.',
+    'From 100 to 5000; default 300.',
+    'From 0 to 32; default 0, which uses all the worker\'s cores but one, up to 8.',
+  ], 'under each number is its range and default, and nothing of what to do');
+  assert.equal(await page.getByLabel('Speech threshold').locator('xpath=..').getAttribute('data-info'), 'How sure the voice detector must be that it hears speech before it listens: higher takes less background noise for speech, lower misses less quiet speech.');
+  assert.equal(await page.locator('.trial label small').textContent(), 'English words, two or more told apart from other talk far better than one.');
   await shot(page, 'configuration');
 
   await page.getByRole('radio', { name: /Moonshine base/ }).check();
@@ -133,7 +145,7 @@ test('the configuration view shows each model with its size and use, saves the s
   await page.getByLabel('Speech threshold').fill('2');
   await page.getByLabel(/Partial results at most every/).fill('');
   await page.getByRole('button', { name: 'Save' }).click();
-  assert.deepEqual(await toasted(page), [{ text: 'The settings are saved, with each value outside its range set to the nearest it allows. The worker applies them now.', tone: 'success', priority: 'low' }]);
+  assert.deepEqual(await toasted(page), [{ text: 'The settings are saved, with each value outside its range set to the nearest it allows, and the worker applies them now.', tone: 'success', priority: 'low' }]);
   assert.deepEqual(await stored(page), { model: 'moonshine-base-en', settleMs: 900, vadThreshold: 0.9, phraseThreshold: 0.1, partialEveryMs: 300, threads: 0 });
   assert.equal(await page.getByLabel('Speech threshold').inputValue(), '0.9', 'the form shows what was saved');
   assert.equal(await page.getByLabel(/Partial results at most every/).inputValue(), '300', 'an empty value is its default');
@@ -151,17 +163,17 @@ test('the configuration view shows each model with its size and use, saves the s
 
   await page.evaluate("window.store.failWrites = 'the store is offline'");
   await page.getByRole('button', { name: 'Save' }).click();
-  assert.deepEqual(await toasted(page), [{ text: 'The settings were not saved. The store is offline. Try again.', tone: 'danger' }], 'one that can be tried again leaves by itself');
+  assert.deepEqual(await toasted(page), [{ text: 'The settings were not saved. The store is offline. Trying again can work.', tone: 'danger' }], 'one that can be tried again leaves by itself');
   assert.equal(await page.getByLabel('Decoding threads').inputValue(), '6', 'what was not saved is still there to save');
   await page.evaluate("window.store.failWrites = 'This installation keeps no more for Transcription'; window.store.refused = true");
   await page.getByRole('button', { name: 'Save' }).click();
   assert.deepEqual(await toasted(page), [{ text: 'The settings were not saved. This installation keeps no more for Transcription.', tone: 'danger', priority: 'high' }], 'one where something has to change first stays');
   await page.evaluate("window.store.failWrites = ''; window.store.refused = false");
   await page.getByRole('button', { name: 'Save' }).click();
-  assert.deepEqual(await toasted(page), [{ text: 'The settings are saved. The worker applies them now.', tone: 'success', priority: 'low' }]);
+  assert.deepEqual(await toasted(page), [{ text: 'The settings are saved, and the worker applies them now.', tone: 'success', priority: 'low' }]);
 
   await page.getByRole('button', { name: 'Restore defaults' }).click();
-  assert.deepEqual(await toasted(page), [{ text: 'The default settings are saved. The worker applies them now.', tone: 'success', priority: 'low' }]);
+  assert.deepEqual(await toasted(page), [{ text: 'The default settings are saved, and the worker applies them now.', tone: 'success', priority: 'low' }]);
   assert.deepEqual(await stored(page), { model: 'whisper-base-en', settleMs: 700, vadThreshold: 0.5, phraseThreshold: 0.1, partialEveryMs: 300, threads: 0 });
   assert.equal(await page.getByLabel('Decoding threads').inputValue(), '0');
   assert.equal(await page.getByRole('radio', { name: /Whisper base\.en/ }).isChecked(), true);
@@ -338,7 +350,7 @@ test('a wake word is tried on this surface: it waits, shows what is said after t
   await state('Waiting for “hey frontier”.');
   assert.equal(await button.textContent(), 'Stop');
   await page.evaluate("window.speech.heard({ phrase: 'hey frontier', atMs: 1200 })");
-  await state('Heard “hey frontier”. Say something.');
+  await state('Heard “hey frontier”, and listening for what comes after.');
   await page.evaluate("window.speech.tell({ kind: 'speech-started', atMs: 1300 })");
   await page.evaluate("window.speech.tell({ kind: 'partial', utteranceId: 'u1', text: 'Show me' })");
   assert.equal(await trial.locator('.trial-said').textContent(), 'Show me');
@@ -366,7 +378,7 @@ test('a wake word is tried on this surface: it waits, shows what is said after t
   await state('The Speech tab of Settings has another application transcribing, so a wake word cannot be tried here.');
   await page.evaluate('window.speech.id = undefined');
   await button.click();
-  await state('This Frontier is too old to wait for a wake word. Update it and try again.');
+  await state('This Frontier is too old to wait for a wake word.');
   await page.close();
 });
 

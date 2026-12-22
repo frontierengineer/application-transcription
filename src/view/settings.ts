@@ -72,7 +72,6 @@ export function mountSettings(context: ConfigurationContext): void {
   const restoreButton = h('button', { type: 'button', 'data-variant': 'outline', ...info(t('settings.restore'), t('info.restore')) }, t('settings.restore'));
   const form = h('form', { class: 'settings', 'aria-label': t('settings.heading'), novalidate: true },
     h('h1', {}, t('settings.heading')),
-    h('p', { class: 'lead' }, t('settings.lead')),
     h('fieldset', {}, h('legend', {}, t('settings.model')), h('div', { class: 'models' }, models)),
     h('fieldset', {}, h('legend', {}, t('settings.listening')), h('div', { class: 'numbers' }, fields)),
     ds('frontier-row', { wrap: true }, saveButton, restoreButton),
