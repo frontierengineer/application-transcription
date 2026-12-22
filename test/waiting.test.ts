@@ -153,6 +153,42 @@ test('a host that started again has lost the wait, so the live transcription end
   await close();
 });
 
+test('where a lost subscription says so nothing beats: one that waits ends at once to be opened again, and one that does not is served again and can wait after', async () => {
+  const lost: ((failure: Failure) => void)[] = [];
+  const served: string[] = [];
+  let host = new Waiting();
+  const dropped: Failure = { ok: false, message: 'the host went away', retriable: true };
+  const calls: string[] = [];
+  const { wait, pass, failures, close } = await room((own) => {
+    own.methods = {
+      call: async (...input: Parameters<Methods['call']>) => { calls.push(input[1]); return methodsOf(host).call(...input); },
+      subscribe: async (...input: Parameters<Methods['subscribe']>) => {
+        const answer = await methodsOf(host).subscribe(...input);
+        if (input[1] !== 'serve-phrases' || !answer.ok) return answer;
+        served.push(input[1]);
+        return { ok: true, value: { ...answer.value, onLost: (handler: (failure: Failure) => void) => { lost.push(handler); } } };
+      },
+    } as Methods;
+    const { later } = own.machine;
+    own.machine.later = (ms, run) => later(ms === 5000 ? 5 : ms, run);
+  });
+  await eventually('the first serving', () => lost.length === 1);
+  host = new Waiting();
+  lost[0]?.(dropped);
+  await eventually('it to be served again', () => lost.length === 2);
+  assert.deepEqual([failures, served.length], [[], 2]);
+  assert.ok((await wait()).answer.ok);
+  const asked = calls.length;
+  pass(STILL_EVERY_MS);
+  await settled();
+  assert.equal(calls.length, asked, 'it says that it waits once, and beats no more');
+  lost[1]?.(dropped);
+  assert.deepEqual(failures, [{ ok: false, message: 'The wait for a phrase was lost. Open the live transcription again.', retriable: true }]);
+  await settled();
+  assert.equal(served.length, 2, 'and what is over is not served again');
+  await close();
+});
+
 test('changed settings end a live transcription that waits, for its application to open it again with them, and leave one that does not', async () => {
   const changed = { ok: false, message: 'The settings of Transcription changed. Open the live transcription again.', retriable: true };
   for (const value of [{ model: 'whisper-base-en', phraseThreshold: 0.3 }, { model: 'moonshine-base-en' }]) {
