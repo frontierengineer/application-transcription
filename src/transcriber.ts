@@ -13,6 +13,7 @@ import { Preparation, type Prepared, Serial } from './preparing.ts';
 import { type KeywordSpotter, type Recognizer, type Sherpa, type SpeechSegment, sherpaOnnx } from './runtime.ts';
 import { decodesAtOnce, DEFAULTS, SETTINGS_KEY, type Settings, settingsOf, threadsFor } from './settings.ts';
 import { type Purpose, Turns } from './turns.ts';
+import { watchStore } from './watching.ts';
 
 const english = (language: string): boolean => /^en(-|$)/i.test(language);
 
@@ -610,12 +611,13 @@ export function transcriber(context: SpeechTranscriberContext, machine: Machine,
   };
 
   const watches: Subscription[] = [
-    context.store.watch('settings/', (change) => {
+    watchStore(context.store, 'settings/', (change) => {
       if (change.key === SETTINGS_KEY) void reading.run(follow);
-    }),
-    ...Object.values(activity.logs).map((log) => context.store.watch(log.key, (change) => {
+    }, () => void reading.run(follow)),
+    // A log absent after a drop may never have been written, so only a deletion that is told forgets it.
+    ...Object.values(activity.logs).map((log) => watchStore(context.store, log.key, (change) => {
       if (change.key === log.key && change.kind === 'deleted') log.forget();
-    })),
+    }, () => undefined)),
   ];
   void reading.run(follow);
 

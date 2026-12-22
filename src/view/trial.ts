@@ -57,6 +57,9 @@ export function trialOf(context: ConfigurationContext): { element: HTMLElement; 
       return;
     }
     own.wait = waiting.value;
+    waiting.value.onLost?.((failure) => {
+      if (trying === own && own.wait === waiting.value && failure.retriable) void wait(own);
+    });
     state.textContent = t('trial.waiting', { phrase: phrase.value });
   };
   const heard = (own: Try, event: LiveTranscriptionEvent): void => {

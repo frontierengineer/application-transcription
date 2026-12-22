@@ -2,6 +2,7 @@ import type { ConfigurationContext } from '../../../application';
 import { bytesOf, MODELS } from '../models.ts';
 import { DEFAULTS, RANGES, SETTINGS_KEY, type Settings, settingsOf } from '../settings.ts';
 import { failedToast, text } from '../text.ts';
+import { watchStore } from '../watching.ts';
 import { ds, h, info } from './dom.ts';
 import { settingsCss } from './styles.ts';
 import { trialOf } from './trial.ts';
@@ -104,9 +105,9 @@ export function mountSettings(context: ConfigurationContext): void {
   draw(DEFAULTS);
   const trial = trialOf(context);
   document.body.append(h('style', {}, settingsCss), form, trial.element);
-  const watching = context.store.watch('settings/', (change) => {
+  const watching = watchStore(context.store, 'settings/', (change) => {
     if (change.key === SETTINGS_KEY) void load();
-  });
+  }, () => void load());
   context.lifecycle.onUnmount(() => {
     watching.unsubscribe();
     trial.stop();

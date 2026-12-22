@@ -207,7 +207,10 @@ async function listen(context: PanelContext, act: (said: string) => void, show: 
       show('Listening');
       if (!speaking) silent = setTimeout(() => void wait(), SILENT_MS);
     });
-    if (waiting.ok) return showWaiting();
+    if (waiting.ok) {
+      waiting.value.onLost?.((failure) => { if (failure.retriable) void wait(); });
+      return showWaiting();
+    }
     live.value.cancel();
     again();
   };
@@ -233,6 +236,10 @@ async function listen(context: PanelContext, act: (said: string) => void, show: 
   retriable, as when Transcription's host starts again or its settings change.
   An application that opens it again when it fails, as above, never goes deaf
   without knowing.
+- The subscription's `onLost` says when the wait itself ended: retriable when
+  the connection to Transcription's host dropped, where waiting again within
+  10 seconds keeps the live transcription; not retriable once the phrase was
+  heard or a newer wait took its place.
 - Ending the subscription before the phrase leaves the live transcription
   silent, never transcribing, and ends it after 10 seconds unless it waits
   again.

@@ -9,7 +9,7 @@ const texts: Record<string, string> = translations.en;
 // make one that can be tried again one that cannot.
 const store = {
   values: new Map<string, unknown>(),
-  watchers: new Set<{ prefix: string; handler: (change: StoreChange) => void }>(),
+  watchers: new Set<{ prefix: string; handler: (change: StoreChange) => void; lost?: (failure: Failure) => void }>(),
   failWrites: '',
   refused: false,
   failReads: '',
@@ -37,9 +37,17 @@ const store = {
     return { ok: true, value: [...store.values.keys()].filter((key) => key.startsWith(prefix)).sort() };
   },
   watch(prefix: string, handler: (change: StoreChange) => void): Subscription {
-    const watcher = { prefix, handler };
+    const watcher: { prefix: string; handler: (change: StoreChange) => void; lost?: (failure: Failure) => void } = { prefix, handler };
     store.watchers.add(watcher);
-    return { unsubscribe: () => { store.watchers.delete(watcher); } };
+    return { unsubscribe: () => { store.watchers.delete(watcher); }, onLost: (lost) => { watcher.lost = lost; } };
+  },
+  // The connection drops: each watch that asked to be told is told so and hears no more.
+  lose(): void {
+    for (const watcher of [...store.watchers]) {
+      if (watcher.lost === undefined) continue;
+      store.watchers.delete(watcher);
+      watcher.lost({ ok: false, message: 'The connection dropped.', retriable: true });
+    }
   },
   // Writes as another surface or the worker would: straight to the store.
   put(key: string, value: unknown): void {
@@ -60,6 +68,7 @@ const speech = {
   cancelled: 0,
   tell: (_event: unknown): void => undefined,
   heard: (_message: unknown): void => undefined,
+  lost: (_failure: Failure): void => undefined,
 };
 const preferences = new Map<string, unknown>();
 // What the history's Insert and Copy hand the cursor and the clipboard; a test
@@ -86,7 +95,7 @@ const context = () => ({
       const wait = { input, left: false };
       speech.waits.push(wait);
       speech.heard = handler;
-      return { ok: true, value: { unsubscribe: () => { wait.left = true; } } };
+      return { ok: true, value: { unsubscribe: () => { wait.left = true; }, onLost: (lost: (failure: Failure) => void) => { speech.lost = lost; } } };
     },
   },
   toasts: { show: async (toast: ToastInput) => { toasts.push(toast); return { ok: true, value: undefined }; } },

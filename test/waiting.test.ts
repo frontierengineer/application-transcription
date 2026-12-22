@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Failure, Methods, Result, SpeechTranscriberEvent, SpeechTranscriberStream, Subscription, Unavailable } from '../../application';
-import { STILL_EVERY_MS, UNWANTED_AFTER_MS } from '../src/phrases/serving.ts';
+import { UNWANTED_AFTER_MS } from '../src/phrases/serving.ts';
 import { ARRIVAL_MS, type Heard, Waiting } from '../src/phrases/waiting.ts';
 import { SETTINGS_KEY } from '../src/settings.ts';
 import { transcriber } from '../src/transcriber.ts';
@@ -30,7 +30,7 @@ async function room(change: (h: Harness) => void = () => undefined, id: string |
   const timers = new Set<{ ms: number; run: () => void }>();
   const { later } = h.machine;
   h.machine.later = (ms, run) => {
-    if (ms !== STILL_EVERY_MS) return later(ms, run);
+    if (ms !== UNWANTED_AFTER_MS) return later(ms, run);
     const timer = { ms, run };
     timers.add(timer);
     return () => void timers.delete(timer);
@@ -128,32 +128,7 @@ test('a newer wait on the same live transcription takes the place of the one bef
   await close();
 });
 
-test('a host that started again has lost the wait, so the live transcription ends to be opened again, and one only away a moment has not', async () => {
-  let host: Methods | null = null;
-  const away: Result<never> = { ok: false, unavailable: true, message: 'starting' };
-  const { wait, pass, failures, close } = await room((own) => {
-    host = own.methods;
-    own.methods = { call: async (...input) => (await host?.call(...input)) ?? away, subscribe: async (...input) => (await host?.subscribe(...input)) ?? away } as Methods;
-  });
-  assert.ok((await wait()).answer.ok);
-  const before = host;
-  host = null;
-  for (let missed = 0; missed < 2; missed += 1) {
-    pass(STILL_EVERY_MS);
-    await settled();
-  }
-  host = before;
-  pass(STILL_EVERY_MS);
-  await settled();
-  assert.deepEqual(failures, []);
-  host = methodsOf(new Waiting());
-  pass(STILL_EVERY_MS);
-  await settled();
-  assert.deepEqual(failures, [{ ok: false, message: 'The wait for a phrase was lost. Open the live transcription again.', retriable: true }]);
-  await close();
-});
-
-test('where a lost subscription says so nothing beats: one that waits ends at once to be opened again, and one that does not is served again and can wait after', async () => {
+test('a lost subscription to the host says so: an engine that waits ends at once to be opened again, one that does not is served again and can wait after, and it says that it waits once', async () => {
   const lost: ((failure: Failure) => void)[] = [];
   const served: string[] = [];
   let host = new Waiting();
@@ -179,9 +154,9 @@ test('where a lost subscription says so nothing beats: one that waits ends at on
   assert.deepEqual([failures, served.length], [[], 2]);
   assert.ok((await wait()).answer.ok);
   const asked = calls.length;
-  pass(STILL_EVERY_MS);
+  pass(UNWANTED_AFTER_MS);
   await settled();
-  assert.equal(calls.length, asked, 'it says that it waits once, and beats no more');
+  assert.equal(calls.length, asked, 'it says that it waits once');
   lost[1]?.(dropped);
   assert.deepEqual(failures, [{ ok: false, message: 'The wait for a phrase was lost. Open the live transcription again.', retriable: true }]);
   await settled();

@@ -4,12 +4,6 @@ import type { PhraseStream, PhraseWait } from '../transcriber.ts';
 import type { Ready } from './model.ts';
 import type { Asked } from './waiting.ts';
 
-// How often an engine that waits tells its host so, on a Frontier whose
-// subscriptions have no onLost and drop in silence: there this is how it learns
-// that the host started again. It goes once the oldest Frontier this
-// application runs on has onLost.
-export const STILL_EVERY_MS = 10_000;
-const MISSES = 3;
 // How long a live transcription whose caller stopped waiting is kept for the
 // next wait. It transcribes nothing meanwhile.
 export const UNWANTED_AFTER_MS = 10_000;
@@ -42,14 +36,12 @@ export function servePhrases({ methods, applicationId, id, stream, spotterFor, m
   let current: PhraseWait | null = null;
   let over = false;
   let leave: () => void = () => undefined;
-  let beats = true;
   let stopUnwanted: () => void = () => undefined;
-  let stopBeat: () => void = () => undefined;
   let stopAgain: () => void = () => undefined;
 
   const stop = (): void => {
     over = true;
-    for (const each of [stopUnwanted, stopBeat, stopAgain, leave]) each();
+    for (const each of [stopUnwanted, stopAgain, leave]) each();
     current = null;
   };
   const lose = (message: string): void => {
@@ -62,28 +54,16 @@ export function servePhrases({ methods, applicationId, id, stream, spotterFor, m
 
   // Nobody waits, and it was waiting: it stays silent, and not for long.
   const unwanted = (): void => {
-    stopBeat();
     current?.stop();
     current = null;
     stopUnwanted();
     stopUnwanted = machine.later(UNWANTED_AFTER_MS, () => lose('Nobody waits for a phrase on this live transcription any more.'));
   };
 
-  const beat = (wait: number, missed: number): void => {
-    if (!beats) return;
-    stopBeat = machine.later(STILL_EVERY_MS, () => void report(wait, { kind: 'waiting' }).then((taken) => {
-      if (over || latest !== wait || current === null) return;
-      const gone = !taken.ok && !('unavailable' in taken) && !taken.retriable;
-      if (gone || (!taken.ok && missed + 1 >= MISSES)) lose(WAIT_LOST);
-      else beat(wait, taken.ok ? 0 : missed + 1);
-    }));
-  };
-
   const serve = async (wait: number, phrases: readonly string[]): Promise<void> => {
     const waited = current !== null;
     latest = wait;
     stopUnwanted();
-    stopBeat();
     const ready = await spotterFor(phrases);
     if (over || latest !== wait) return;
     if (!ready.ok) {
@@ -103,14 +83,12 @@ export function servePhrases({ methods, applicationId, id, stream, spotterFor, m
       // makes it wait again.
       if (current !== waiting || latest !== wait || ended.kind !== 'heard') return;
       current = null;
-      stopBeat();
       const taken = await report(wait, { kind: 'heard', phrase: ended.phrase, atMs: ended.atMs });
       if (!taken.ok) lose('A phrase was heard and nobody waited for it any more.');
     });
     const taken = await report(wait, { kind: 'waiting' });
     if (over || latest !== wait || current !== waiting) return;
-    if (taken.ok) beat(wait, 0);
-    else unwanted();
+    if (!taken.ok) unwanted();
   };
 
   const openAgain = (): void => {
@@ -129,7 +107,6 @@ export function servePhrases({ methods, applicationId, id, stream, spotterFor, m
     if (served?.ok === true) {
       leave = () => served.value.unsubscribe();
       if (over) return leave();
-      beats = served.value.onLost === undefined;
       // The host has forgotten the wait. One that has none to forget is served
       // again, for the next.
       served.value.onLost?.(() => {

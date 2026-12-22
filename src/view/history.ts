@@ -1,6 +1,7 @@
 import type { PanelContext } from '../../../application';
 import { type Dictated, dictatedOf, HISTORY_PREFIX, type Took } from '../history.ts';
 import { text } from '../text.ts';
+import { watchStore } from '../watching.ts';
 import { ds, h, icon, info } from './dom.ts';
 import { historyCss } from './styles.ts';
 
@@ -126,19 +127,23 @@ export function mountHistory(context: PanelContext): void {
     ds('frontier-row', { class: 'top' }, h('h1', {}, t('history.heading')), clearing),
     alert, status, list,
   ));
-  const watching = context.store.watch(HISTORY_PREFIX, (change) => {
+  const readAll = async (): Promise<void> => {
+    const keys = await context.store.list(HISTORY_PREFIX);
+    if (!keys.ok) said(t('history.not_read', { message: keys.message }));
+    else {
+      for (const key of [...entries.keys()]) if (!keys.value.includes(key)) entries.delete(key);
+      await Promise.all(keys.value.map((key) => read(key)));
+    }
+    loaded = true;
+    redraw();
+  };
+  const watching = watchStore(context.store, HISTORY_PREFIX, (change) => {
     if (change.kind === 'deleted') {
       entries.delete(change.key);
       redraw();
     } else void read(change.key);
-  });
+  }, () => void readAll());
   context.lifecycle.onUnmount(() => watching.unsubscribe());
   draw();
-  void (async () => {
-    const keys = await context.store.list(HISTORY_PREFIX);
-    if (!keys.ok) said(t('history.not_read', { message: keys.message }));
-    else await Promise.all(keys.value.map((key) => read(key)));
-    loaded = true;
-    redraw();
-  })();
+  void readAll();
 }

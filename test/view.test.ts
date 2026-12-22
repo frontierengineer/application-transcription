@@ -359,6 +359,12 @@ test('a wake word is tried on this surface: it waits, shows what is said after t
   await state('Waiting for “hey frontier”.');
   assert.equal(await trial.locator('.trial-said').textContent(), 'Show me my devices.', 'what was said stays until the next phrase');
   assert.deepEqual(await page.evaluate('window.speech.waits.map((wait) => wait.input)'), Array(2).fill({ id: 'heard-1', phrases: ['hey frontier'] }));
+  await page.evaluate("window.speech.lost({ ok: false, message: 'the wait ended.', retriable: false })");
+  await page.evaluate("window.speech.lost({ ok: false, message: 'the connection dropped.', retriable: true })");
+  await eventually(async () => (await page.evaluate<number>('window.speech.waits.length')) === 3, 'a wait that is lost and can be tried again is waited for again');
+  await page.evaluate("window.speech.lost({ ok: false, message: 'the wait ended.', retriable: false })");
+  await state('Waiting for “hey frontier”.');
+  assert.equal(await page.evaluate('window.speech.waits.length'), 3, 'and one that its method ended is not');
   await button.click();
   await state('');
   assert.deepEqual(await page.evaluate('[window.speech.waits.at(-1).left, window.speech.cancelled]'), [true, 1]);
@@ -432,6 +438,21 @@ test('the dictation history lists what was dictated, newest first, saying what t
   assert.equal(await page.getByRole('button', { name: 'Clear' }).getAttribute('disabled'), '', 'with nothing to clear, Clear cannot be pressed');
   assert.deepEqual(await page.evaluate<string[]>("[...window.store.values.keys()].filter((key) => key.startsWith('dictation/'))"), []);
   await shot(page, 'history-empty');
+  await page.close();
+});
+
+test('the dictation history is read again once its watch of the store, lost as a connection dropped, is opened again: what was dictated meanwhile is listed and what was deleted meanwhile is gone', async () => {
+  const page = await open('history', `
+    window.store.put('dictation/001797500000000-a', { at: 1797500000000, text: 'Open the login test.', took: 'typed', reason: '' });
+    window.store.put('dictation/001797500420000-b', { at: 1797500420000, text: 'Lost words.', took: 'typed', reason: '' });
+  `);
+  const said = page.locator('[data-dictated] .said');
+  await page.getByText('Lost words.').waitFor();
+  await page.evaluate("window.store.values.delete('dictation/001797500420000-b'); window.store.values.set('dictation/001797501300000-c', { at: 1797501300000, text: 'Said meanwhile.', took: 'typed', reason: '' })");
+  await new Promise((resolve) => { setTimeout(resolve, 500); });
+  assert.deepEqual(await said.allTextContents(), ['Lost words.', 'Open the login test.'], 'what the store did not tell is not known');
+  await page.evaluate('window.store.lose()');
+  await eventually(async () => JSON.stringify(await said.allTextContents()) === JSON.stringify(['Said meanwhile.', 'Open the login test.']), 'the history to be read again');
   await page.close();
 });
 

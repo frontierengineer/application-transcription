@@ -1,6 +1,7 @@
 import type { PanelContext } from '../../../application';
 import { type ActivityEvent, type ActivityRecord, activityOf, type LogName, LOGS, sinceOpened, slow, type StreamSummary, summary } from '../activity.ts';
 import { text } from '../text.ts';
+import { watchStore } from '../watching.ts';
 import { ds, h, icon, info, type paths } from './dom.ts';
 import { activityCss } from './styles.ts';
 
@@ -167,22 +168,26 @@ function mountLog(context: PanelContext, shown: Shown): void {
   };
 
   document.body.append(h('style', {}, activityCss), ds('frontier-stack', { class: 'activity', fill: true, gap: '0' }, alert, scroller));
-  const watching = context.store.watch(prefix, (change) => {
+  const readAll = async (): Promise<void> => {
+    const keys = await context.store.list(prefix);
+    if (!keys.ok) alert.textContent = t('activity.not_read', { message: keys.message });
+    else {
+      for (const key of [...records.keys()]) if (!keys.value.includes(key)) records.delete(key);
+      await Promise.all(keys.value.map((key) => read(key)));
+    }
+    loaded = true;
+    redraw();
+  };
+  const watching = watchStore(context.store, prefix, (change) => {
     if (change.kind === 'deleted') {
       records.delete(change.key);
       redraw();
     } else void read(change.key);
-  });
+  }, () => void readAll());
   context.lifecycle.onUnmount(() => {
     watching.unsubscribe();
     resized.disconnect();
   });
   draw();
-  void (async () => {
-    const keys = await context.store.list(prefix);
-    if (!keys.ok) alert.textContent = t('activity.not_read', { message: keys.message });
-    else await Promise.all(keys.value.map((key) => read(key)));
-    loaded = true;
-    redraw();
-  })();
+  void readAll();
 }
