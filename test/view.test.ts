@@ -90,6 +90,13 @@ async function shot(page: Page, name: string): Promise<void> {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
 }
 
+// An empty view is an icon and a heading, and the control that fills it where
+// there is one, and no line explains it.
+async function emptyOf(page: Page): Promise<{ icons: number; headings: string[]; lines: string[]; buttons: string[] }> {
+  const empty = page.locator('frontier-empty');
+  return { icons: await empty.locator('svg[aria-hidden="true"]').count(), headings: await empty.locator('h2').allTextContents(), lines: await empty.locator('p').allTextContents(), buttons: await empty.locator('button').allTextContents() };
+}
+
 async function eventually(check: () => Promise<boolean>, what: string): Promise<void> {
   for (let attempt = 0; attempt < 60; attempt += 1) {
     if (await check()) return;
@@ -237,6 +244,7 @@ test('the activity panel shows what happened to what was said and nothing of the
   assert.equal(await page.evaluate<boolean>("window.store.values.has('decoding/worker-1')"), true, 'and leaves what the other panel shows');
   await page.locator('section[data-worker="worker-2"] button').click();
   await page.getByRole('heading', { name: 'No activity yet' }).waitFor();
+  assert.deepEqual(await emptyOf(page), { icons: 1, headings: ['No activity yet'], lines: [], buttons: [] }, 'empty, it is an icon and a heading, and no line');
   await shot(page, 'activity-empty');
   await page.evaluate('window.unmount()');
   assert.equal(await page.evaluate<number>('window.store.watchers.size'), 0, 'its watch ends with it');
@@ -255,6 +263,7 @@ test('the decoding panel shows the audio arriving and every decode with its timi
   await shot(page, 'decoding');
   await page.locator('section[data-worker="worker-1"] button').click();
   await page.getByRole('heading', { name: 'No audio yet' }).waitFor();
+  assert.deepEqual(await emptyOf(page), { icons: 1, headings: ['No audio yet'], lines: [], buttons: [] }, 'empty, it is an icon and a heading, and no line');
   assert.deepEqual(await page.evaluate<string[]>('[...window.store.values.keys()]'), ['activity/worker-1']);
   await shot(page, 'decoding-empty');
   await page.evaluate('window.unmount()');
@@ -411,5 +420,27 @@ test('the dictation history lists what was dictated, newest first, saying what t
   assert.equal(await page.getByRole('button', { name: 'Clear' }).getAttribute('disabled'), '', 'with nothing to clear, Clear cannot be pressed');
   assert.deepEqual(await page.evaluate<string[]>("[...window.store.values.keys()].filter((key) => key.startsWith('dictation/'))"), []);
   await shot(page, 'history-empty');
+  await page.close();
+});
+
+test('the dictation history with nothing dictated is an icon, a heading and the control that starts dictation, which leaves the focus where the words are to go and says why it did not start', async () => {
+  const page = await open('history');
+  await page.getByRole('heading', { name: 'Nothing dictated yet' }).waitFor();
+  assert.deepEqual(await emptyOf(page), { icons: 1, headings: ['Nothing dictated yet'], lines: [], buttons: ['Start dictation'] });
+  await page.evaluate("const field = document.createElement('textarea'); field.id = 'elsewhere'; field.dataset.infoTitle = 'Elsewhere'; field.dataset.info = 'Another field, where the words go.'; document.body.prepend(field); field.focus();");
+  const start = page.getByRole('button', { name: 'Start dictation' });
+  await start.click();
+  await eventually(async () => (await page.evaluate<string[]>('window.actions.invoked')).length === 1, 'dictation to be started');
+  assert.deepEqual(await page.evaluate<string[]>('window.actions.invoked'), ['github.com/frontierengineer/application-transcription dictate']);
+  assert.equal(await page.evaluate<string>('document.activeElement.id'), 'elsewhere', 'pressing it leaves the focus where the words are to go');
+  assert.equal(await page.locator('.history [role="alert"]').textContent(), '');
+  await page.evaluate("window.actions.answer = { ok: false, unavailable: true, message: 'Dictation types at the cursor, which only a Workstation has.' }");
+  await start.click();
+  await eventually(async () => (await page.locator('.history [role="alert"]').textContent()) !== '', 'why dictation did not start to be said');
+  assert.equal(await page.locator('.history [role="alert"]').textContent(), 'Dictation types at the cursor, which only a Workstation has.');
+  await page.evaluate("window.actions.answer = null; window.store.put('dictation/001797500000000-a', { at: 1797500000000, text: 'Open the login test.', took: 'typed', reason: '' })");
+  await page.getByText('Open the login test.').waitFor();
+  assert.equal(await page.locator('frontier-empty').count(), 0, 'what is dictated takes its place');
+  await shot(page, 'history-first');
   await page.close();
 });

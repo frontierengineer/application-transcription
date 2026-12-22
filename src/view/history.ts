@@ -1,7 +1,7 @@
 import type { PanelContext } from '../../../application';
 import { type Dictated, dictatedOf, HISTORY_PREFIX, type Took } from '../history.ts';
 import { text } from '../text.ts';
-import { ds, h, info } from './dom.ts';
+import { ds, h, icon, info } from './dom.ts';
 import { historyCss } from './styles.ts';
 
 type Translate = (token: string, values?: Record<string, string | number>) => string;
@@ -32,12 +32,18 @@ export function mountHistory(context: PanelContext): void {
 
   const when = (at: number): string => new Date(at).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' });
 
-  // Pressing Insert must not take the focus from where the words are to go.
+  // A press here must not take the focus from where the words are to go.
   const keepFocus = (event: Event): void => event.preventDefault();
 
   const insert = async (dictated: Dictated): Promise<void> => {
     const inserted = await context.cursor.insertText(dictated.text);
     said(inserted.ok ? '' : t('history.not_inserted', { reason: inserted.message }));
+  };
+
+  // Runs the Action the key binding runs, so what stops it is the same press.
+  const start = async (): Promise<void> => {
+    const started = await context.actions.invoke(context.applicationId, 'dictate');
+    said(started.ok ? '' : started.message);
   };
 
   const copy = async (dictated: Dictated): Promise<void> => {
@@ -73,12 +79,18 @@ export function mountHistory(context: PanelContext): void {
 
   const clearing = h('button', { type: 'button', 'data-variant': 'outline', 'data-size': 'small', ...info(t('history.clear'), t('history.clear_info')) }, t('history.clear'));
 
+  const empty = (): HTMLElement => ds('frontier-empty', {},
+    icon('history'),
+    h('h2', {}, t('history.empty_heading')),
+    h('button', { type: 'button', 'data-variant': 'primary', ...info(t('history.start'), t('history.start_info')), onmousedown: keepFocus, onclick: () => void start() }, t('history.start')),
+  );
+
   const draw = (): void => {
     queued = false;
     const newest = [...entries.entries()].sort(([a], [b]) => b.localeCompare(a));
     clearing.disabled = newest.length === 0;
     if (newest.length > 0) list.replaceChildren(...newest.map(([key, dictated]) => row(key, dictated)));
-    else list.replaceChildren(loaded ? ds('frontier-empty', {}, h('h2', {}, t('history.empty_heading')), h('p', {}, t('history.empty'))) : h('p', { class: 'muted' }, t('history.loading')));
+    else list.replaceChildren(loaded ? empty() : h('p', { class: 'muted' }, t('history.loading')));
   };
   const redraw = (): void => {
     if (queued) return;

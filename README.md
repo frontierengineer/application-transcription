@@ -32,8 +32,8 @@ the Key bindings tab of Settings.
   whatever has the focus there. A chord bound in its place must be one chord
   holding Cmd, Ctrl or Alt. Where the operating system refuses the chord, as
   when another app holds it, or a Wayland desktop with no global shortcuts
-  portal, the key works only while Frontier has the focus, and a notice and
-  the Key bindings tab say so, with why.
+  portal, the key works only while Frontier has the focus, and a notice says
+  so once, with why.
 - **A tone rises** as it starts listening, and **another falls** as it stops,
   so you hear it start and end without looking. Frontier plays them and tells
   the speech transcriber what it plays, as it does with everything Frontier
@@ -60,7 +60,8 @@ the Key bindings tab of Settings.
   unavailable.
 - **Nothing said is lost**: each thing dictated is kept in the **Dictation
   history** Panel, on every Surface, newest first, the last 200 of them: typed,
-  not typed and why, or cut short. Each can be inserted at the cursor, where
+  not typed and why, or cut short. With nothing dictated yet the Panel holds
+  one control, **Start dictation**, which runs what the key runs. Each can be inserted at the cursor, where
   the focus was before Insert was pressed, or copied. When the cursor does not
   take what was said, as when nothing that takes text has the focus, the press
   that stopped it answers why, the words themselves, and that they are kept

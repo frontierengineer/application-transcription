@@ -1,7 +1,7 @@
 import type { PanelContext } from '../../../application';
 import { type ActivityEvent, type ActivityRecord, activityOf, type LogName, LOGS, sinceOpened, slow, type StreamSummary, summary } from '../activity.ts';
 import { text } from '../text.ts';
-import { ds, h, info } from './dom.ts';
+import { ds, h, icon, info, type paths } from './dom.ts';
 import { activityCss } from './styles.ts';
 
 // How near the bottom the person must be for new events to keep it there.
@@ -13,10 +13,11 @@ type Translate = (token: string, values?: Record<string, string | number>) => st
 // What one log's panel shows that the other's does not.
 interface Shown {
   log: LogName;
+  // Its panel's icon, shown with the heading before there is anything to show.
+  icon: keyof typeof paths;
   // The tokens it says these in: before there is anything to show, and what
   // Clear does.
   emptyHeading: string;
-  empty: string;
   clears: string;
   sums(latest: StreamSummary, t: Translate): string[];
 }
@@ -25,8 +26,8 @@ interface Shown {
 // Worker, and to the engine, with how long a final took from speech ending.
 export const mountActivity = (context: PanelContext): void => mountLog(context, {
   log: 'speech',
+  icon: 'activity',
   emptyHeading: 'activity.empty_heading',
-  empty: 'activity.empty',
   clears: 'info.clear',
   sums: (latest, t) => [latest.medianFinalMs === null ? t('activity.summary_no_final') : t('activity.summary_final', { ms: latest.medianFinalMs })],
 });
@@ -35,8 +36,8 @@ export const mountActivity = (context: PanelContext): void => mountLog(context, 
 // every decode of it, with its timing.
 export const mountDecoding = (context: PanelContext): void => mountLog(context, {
   log: 'decoding',
+  icon: 'decoding',
   emptyHeading: 'decoding.empty_heading',
-  empty: 'decoding.empty',
   clears: 'info.clear_decoding',
   sums: (latest, t) => [
     latest.medianDecodeMs === null ? t('decoding.summary_no_decode') : t('decoding.summary_decode', { ms: latest.medianDecodeMs, count: latest.decodes }),
@@ -142,7 +143,7 @@ function mountLog(context: PanelContext, shown: Shown): void {
     const stay = stick ? null : reading();
     const workers = [...records.entries()].sort(([, a], [, b]) => a.updatedAt - b.updatedAt);
     if (workers.length === 0) {
-      list.replaceChildren(loaded ? ds('frontier-empty', {}, h('h2', {}, t(shown.emptyHeading)), h('p', {}, t(shown.empty))) : h('p', { class: 'summary' }, t('activity.loading')));
+      list.replaceChildren(loaded ? ds('frontier-empty', {}, icon(shown.icon), h('h2', {}, t(shown.emptyHeading))) : h('p', { class: 'summary' }, t('activity.loading')));
     } else list.replaceChildren(...workers.map(([key, record]) => section(key, record)));
     if (stay === null) scroller.scrollTop = scroller.scrollHeight;
     else stay();
